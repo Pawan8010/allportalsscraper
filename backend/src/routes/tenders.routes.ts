@@ -1,13 +1,58 @@
+import path from "path";
+import { istDate } from "../utils/dateParser";
 import { Router } from "express";
-import { searchTenders, getPortalCounts } from "../services/searchService";
+import { searchTenders, getPortalCounts, SearchSort } from "../services/searchService";
 import { PORTAL_REGISTRY } from "../portals/portalRegistry";
 import { prisma } from "../services/prisma";
 import { requireAdmin } from "../middleware/requireAdmin";
 import { ApiError } from "../middleware/errorHandler";
 import { Prisma } from "@prisma/client";
 import { env } from "../config/env";
+import { enrichStoredTender, getEnrichmentProgress } from "../services/tenderEnrichmentService";
+import { checkOllama } from "../services/ollamaService";
+import { semanticIndexSize } from "../services/semanticIndex";
+import { resolveStoredDocument } from "../services/documentService";
 
 export const tendersRouter = Router();
+
+const enriching = new Set<string>();
+
+// Any signed-in user can ask for a summary of a tender they are reading. One
+// at a time: a local model on a CPU has no capacity for more.
+tendersRouter.post("/tenders/:id/enrich", async (req, res, next) => {
+  if (enriching.size > 0) return next(new ApiError(429, "Another tender is being summarised. Try again in a minute."));
+  enriching.add(req.params.id);
+  try {
+    const result = await enrichStoredTender(req.params.id);
+    if (!result) throw new ApiError(404, "Tender not found.");
+    if (!result.summarised && !result.documentSaved) {
+      throw new ApiError(503, result.documentError ? `The portal did not provide the document (${result.documentError}) and the local AI is unavailable.` : "The local AI (Ollama) is unavailable.");
+    }
+    const tender = await prisma.tender.findUnique({ where: { id: req.params.id } });
+    if (!tender) throw new ApiError(404, "Tender not found.");
+    const { embedding: _embedding, ...fields } = tender;
+    res.json({ ...result, tender: fields });
+  } catch (err) {
+    next(err);
+  } finally {
+    enriching.delete(req.params.id);
+  }
+});
+
+tendersRouter.get("/tenders/:id/documents/:index", async (req, res, next) => {
+  try {
+    const tender = await prisma.tender.findUnique({ where: { id: req.params.id }, select: { documentPaths: true, tenderId: true } });
+    const stored = tender?.documentPaths[Number(req.params.index)];
+    const file = stored ? resolveStoredDocument(stored) : null;
+    if (!tender || !file) throw new ApiError(404, "Document not found.");
+    const name = `${tender.tenderId.replace(/[^\w.-]+/g, "_")}${path.extname(file)}`;
+    res.download(file, name, (err) => {
+      if (err && !res.headersSent) next(new ApiError(404, "Document file is missing from storage."));
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 let statsCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
 
@@ -38,18 +83,7 @@ tendersRouter.delete("/tenders/:id", requireAdmin, async (req, res, next) => {
   }
 });
 
-// Mirrors the frontend's keyword chips (both are seeded from the "Specific
-// Keywords" table in the uploaded PDF) so "Keyword Matches" on the stats bar
-// counts the same thing a user gets by clicking every chip at once.
-const STATS_KEYWORDS = [
-  "Reflex Sight",
-  "Thermal Weapon Sight",
-  "Night Vision Goggles",
-  "Image Intensifier",
-  "Electro Optical Surveillance System",
-  "PTZ Camera",
-  "Border Surveillance System",
-];
+const SORTS: SearchSort[] = ["relevance", "closing", "newest", "value"];
 
 function parseListParam(v: unknown): string[] | undefined {
   if (!v) return undefined;
@@ -74,6 +108,7 @@ tendersRouter.get("/tenders/search", async (req, res, next) => {
     const limit = req.query.limit ? Number(req.query.limit) : 20;
     const fromDate = req.query.fromDate ? String(req.query.fromDate) : undefined;
     const toDate = req.query.toDate ? String(req.query.toDate) : undefined;
+    const semantic = req.query.semantic === undefined ? true : String(req.query.semantic).toLowerCase() !== "false";
 
     // Per-portal counts and freshness used to be computed here too, but
     // nothing in the frontend ever read them from this response -- both are
@@ -81,7 +116,8 @@ tendersRouter.get("/tenders/search", async (req, res, next) => {
     // /api/tenders/stats. Every search request was paying for 1 + 22 extra
     // queries (getPortalCounts + one scrapeRun lookup per registry entry)
     // for data no one used.
-    const { rows, total } = await searchTenders({
+    const sort = SORTS.find((option) => option === req.query.sort);
+    const { rows, total, semanticApplied, matchQuality, aiExpansion, appliedFilters } = await searchTenders({
       q,
       portal,
       portals,
@@ -97,13 +133,19 @@ tendersRouter.get("/tenders/search", async (req, res, next) => {
       limit,
       fromDate,
       toDate,
+      semantic,
+      sort,
     });
 
     res.json({
       data: rows,
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
       totalMatching: total,
-      source: "postgresql",
+      source: semanticApplied || aiExpansion?.terms.length ? "postgresql+ollama" : "postgresql",
+      semanticApplied,
+      matchQuality,
+      aiExpansion: aiExpansion ?? null,
+      appliedFilters,
       searchedAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -118,10 +160,13 @@ tendersRouter.get("/tenders/stats", async (_req, res, next) => {
       res.set("Cache-Control", "private, max-age=15");
       return res.json(statsCache.payload);
     }
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const open = { OR: [{ closingDate: null }, { closingDate: { gte: now } }] };
+    // Midnight in India, whatever time zone the server runs in.
+    const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+    const startOfToday = istDate(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
     const sevenDaysOut = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const [totalTenders, portalCounts, reportedRows, closingSoon, newToday, keywordMatches, lastRunOverall] = await Promise.all([
-      prisma.tender.count(),
+    const [totalTenders, portalCounts, reportedRows, relevantClosingSoon, newToday, relevantOpen, lastRunOverall, ollama, enrichment] = await Promise.all([
+      prisma.tender.count({ where: open }),
       getPortalCounts(),
       prisma.$queryRaw<{ portal: string; statedTotal: number }[]>(Prisma.sql`
         SELECT DISTINCT ON (portal) portal, "statedTotal"
@@ -129,17 +174,12 @@ tendersRouter.get("/tenders/stats", async (_req, res, next) => {
         WHERE "statedTotal" IS NOT NULL
         ORDER BY portal, "startedAt" DESC
       `),
-      prisma.tender.count({ where: { closingDate: { gte: now, lte: sevenDaysOut } } }),
+      prisma.tender.count({ where: { relevance: "relevant", closingDate: { gte: now, lte: sevenDaysOut } } }),
       prisma.tender.count({ where: { createdAt: { gte: startOfToday } } }),
-      prisma.tender.count({
-        where: {
-          AND: [
-            { OR: STATS_KEYWORDS.map((keyword) => ({ title: { contains: keyword, mode: "insensitive" as const } })) },
-            { OR: [{ closingDate: null }, { closingDate: { gte: now } }] },
-          ],
-        },
-      }),
+      prisma.tender.count({ where: { relevance: "relevant", ...open } }),
       prisma.scrapeRun.findFirst({ where: { status: { in: ["success", "partial"] } }, orderBy: { finishedAt: "desc" } }),
+      checkOllama(),
+      getEnrichmentProgress(),
     ]);
     const reportedByPortal = new Map(reportedRows.map((row) => [row.portal, row.statedTotal]));
     const reportedTotals = PORTAL_REGISTRY.map((portal) => ({ portal: portal.key, statedTotal: reportedByPortal.get(portal.key) ?? null }));
@@ -152,13 +192,24 @@ tendersRouter.get("/tenders/stats", async (_req, res, next) => {
       totalReported,
       gemListedTotal,
       newToday,
-      keywordMatches,
+      relevantOpen,
       portalsReportingCount,
       portalCounts,
       reportedTotals,
       portalsEnabled: PORTAL_REGISTRY.filter((p) => p.enabled).length,
       portalsTotal: PORTAL_REGISTRY.length,
-      closingSoon,
+      relevantClosingSoon,
+      // Shown on the dashboard, so the local AI's state is visible, not assumed.
+      ai: {
+        enabled: ollama.enabled,
+        available: ollama.available,
+        model: ollama.model,
+        embedModel: env.ollamaEmbedModel,
+        missingModels: ollama.missingModels,
+        indexed: semanticIndexSize(),
+        embeddingsPending: enrichment.embeddingsPending,
+        summarised: enrichment.summariesDone,
+      },
       lastScrapeAt: lastRunOverall?.finishedAt ?? null,
       generatedAt: new Date().toISOString(),
     };

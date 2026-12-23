@@ -25,6 +25,31 @@ services:
       timeout: 5s
       retries: 10
 
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      # Search embeddings must not wait for a long summary to finish.
+      OLLAMA_MAX_LOADED_MODELS: 2
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull ${OLLAMA_MODEL:-qwen2.5:1.5b-instruct} && ollama pull ${OLLAMA_EMBED_MODEL:-all-minilm}"]
+
   backend:
     build:
       context: ./backend
@@ -32,6 +57,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-tender_app}:${POSTGRES_PASSWORD:-change_me_locally}@db:5432/${POSTGRES_DB:-tender_platform}?schema=public
       PORT: 4000
@@ -48,7 +75,7 @@ services:
       ALERT_MAX_MATCHES_PER_KEYWORD: ${ALERT_MAX_MATCHES_PER_KEYWORD:-250}
       PORTAL_SCRAPE_ENABLED: ${PORTAL_SCRAPE_ENABLED:-true}
       SCRAPE_ON_STARTUP: ${SCRAPE_ON_STARTUP:-false}
-      PORTAL_CONCURRENCY: ${PORTAL_CONCURRENCY:-2}
+      PORTAL_CONCURRENCY: ${PORTAL_CONCURRENCY:-6}
       PORTAL_REQUEST_DELAY_MS: ${PORTAL_REQUEST_DELAY_MS:-500}
       PORTAL_TIMEOUT_MS: ${PORTAL_TIMEOUT_MS:-45000}
       DATABASE_WRITE_CONCURRENCY: ${DATABASE_WRITE_CONCURRENCY:-4}
@@ -56,8 +83,22 @@ services:
       GEM_API_CONCURRENCY: ${GEM_API_CONCURRENCY:-5}
       GEM_API_REQUEST_DELAY_MS: ${GEM_API_REQUEST_DELAY_MS:-300}
       STATS_CACHE_MS: ${STATS_CACHE_MS:-15000}
+      OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:1.5b-instruct}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-all-minilm}
+      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-240000}
+      OLLAMA_SEARCH_TIMEOUT_MS: ${OLLAMA_SEARCH_TIMEOUT_MS:-800}
+      AI_AUTO_ENRICH: ${AI_AUTO_ENRICH:-relevant}
+      ENRICHMENT_WORKERS_ENABLED: ${ENRICHMENT_WORKERS_ENABLED:-true}
+      DETAIL_REQUEST_DELAY_MS: ${DETAIL_REQUEST_DELAY_MS:-700}
+      DOCUMENT_DOWNLOAD_ENABLED: ${DOCUMENT_DOWNLOAD_ENABLED:-true}
+      DOCUMENT_STORAGE_DIR: /app/data/documents
+      DOCUMENT_MAX_BYTES: ${DOCUMENT_MAX_BYTES:-26214400}
     ports:
       - "${API_PORT:-4000}:4000"
+    volumes:
+      - tender_documents:/app/data/documents
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:4000/health').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -82,3 +123,5 @@ services:
 
 volumes:
   tender_db_data:
+  tender_documents:
+  ollama_data:

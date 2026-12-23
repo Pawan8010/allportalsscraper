@@ -24,7 +24,11 @@ const GEM_HOME = "https://gem.gov.in/";
 const LISTING_URL = "https://bidplus.gem.gov.in/all-bids";
 const DATA_URL = "https://bidplus.gem.gov.in/all-bids-data";
 const PAGE_SIZE = 10;
-const USER_AGENT = "Mozilla/5.0 (compatible; RRPGroupsTenderBot/1.0; +https://example.invalid/bot)";
+const INCREMENTAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+// GeM publishes thousands of bids a day; the daily full sweep covers the rest.
+const INCREMENTAL_MAX_PAGES = 300;
+// Empty: send the HTTP library's default, which GeM serves (see env.ts).
+const userAgent = (): Record<string, string> => (env.gemUserAgent ? { "User-Agent": env.gemUserAgent } : {});
 
 async function isJsShellOnly(): Promise<boolean> {
   try {
@@ -48,10 +52,20 @@ interface GemSession {
 }
 
 async function fetchSession(): Promise<GemSession> {
+  // GeM's front end intermittently drops connections or serves a page without
+  // the token; a later attempt normally succeeds.
+  return withRetry(readSession, {
+    retries: env.portalMaxRetries,
+    baseDelayMs: 1500,
+    onRetry: (attempt, err) => logger.warn({ portal: "gem", attempt, err: String(err) }, "gem session retry"),
+  });
+}
+
+async function readSession(): Promise<GemSession> {
   const res = await axios.get(LISTING_URL, {
     timeout: env.portalTimeoutMs,
     validateStatus: (s) => s < 500,
-    headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/xhtml+xml" },
+    headers: { ...userAgent(), Accept: "text/html,application/xhtml+xml" },
   });
   if (res.status >= 400) {
     throw Object.assign(new Error(`HTTP ${res.status} on GeM all-bids page`), { status: res.status });
@@ -62,15 +76,17 @@ async function fetchSession(): Promise<GemSession> {
   return { csrf: match[1], cookie: cookiesFromSetCookie(res.headers["set-cookie"] as string[] | undefined) };
 }
 
-function buildPayload(page: number) {
+type GemSort = "Bid-End-Date-Oldest" | "Bid-Start-Date-Latest";
+
+function buildPayload(page: number, sort: GemSort, search = "") {
   const data: Record<string, unknown> = {
-    param: { searchBid: "", searchType: "fullText" },
+    param: { searchBid: search, searchType: "fullText" },
     filter: {
       bidStatusType: "ongoing_bids",
       byType: "all",
       highBidValue: "",
       byEndDate: { from: "", to: "" },
-      sort: "Bid-End-Date-Oldest",
+      sort,
     },
   };
   if (page > 1) data.page = page;
@@ -82,9 +98,9 @@ interface GemPageResult {
   docs: unknown[];
 }
 
-async function fetchPage(session: GemSession, page: number): Promise<GemPageResult> {
+async function fetchPage(session: GemSession, page: number, sort: GemSort = "Bid-End-Date-Oldest", search = ""): Promise<GemPageResult> {
   const body = new URLSearchParams({
-    payload: JSON.stringify(buildPayload(page)),
+    payload: JSON.stringify(buildPayload(page, sort, search)),
     csrf_bd_gem_nk: session.csrf,
   });
 
@@ -94,7 +110,7 @@ async function fetchPage(session: GemSession, page: number): Promise<GemPageResu
         timeout: env.portalTimeoutMs,
         validateStatus: (s) => s < 500,
         headers: {
-          "User-Agent": USER_AGENT,
+          ...userAgent(),
           Accept: "application/json, text/javascript, */*; q=0.01",
           "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
           Origin: "https://bidplus.gem.gov.in",
@@ -125,6 +141,48 @@ async function fetchPage(session: GemSession, page: number): Promise<GemPageResu
   );
 }
 
+/**
+ * Runs GeM's own search for each product term, so bids for what this team
+ * sells arrive within a minute instead of somewhere in a 5,000-page sweep.
+ * Each term usually matches tens to a few hundred live bids.
+ */
+async function sweepKeywords(session: GemSession, options: ScrapeOptions, seen: Set<string>): Promise<PortalTender[]> {
+  const keywords = options.priorityKeywords ?? [];
+  if (keywords.length === 0) return [];
+  const limit = pLimit(Math.max(1, env.gemApiConcurrency));
+  const found: PortalTender[] = [];
+  let pagesScanned = 0;
+
+  const keep = async (docs: unknown[]) => {
+    const fresh = mapGemBidPage(docs).filter((t) => (seen.has(t.tenderId) ? false : (seen.add(t.tenderId), true)));
+    found.push(...fresh);
+    pagesScanned += 1;
+    if (fresh.length) await options.onBatch?.(fresh);
+    options.onProgress?.({ pagesScanned, tendersFound: found.length });
+  };
+
+  await Promise.all(
+    keywords.map((keyword) =>
+      limit(async () => {
+        if (options.signal?.aborted) return;
+        try {
+          const first = await fetchPage(session, 1, "Bid-Start-Date-Latest", keyword);
+          await keep(first.docs);
+          const pages = Math.min(Math.ceil(first.numFound / PAGE_SIZE), env.gemKeywordMaxPages);
+          for (let page = 2; page <= pages && !options.signal?.aborted; page += 1) {
+            if (env.gemApiRequestDelayMs > 0) await new Promise((r) => setTimeout(r, env.gemApiRequestDelayMs));
+            await keep((await fetchPage(session, page, "Bid-Start-Date-Latest", keyword)).docs);
+          }
+        } catch (err) {
+          logger.warn({ portal: "gem", keyword, err: String(err) }, "gem keyword search failed, continuing");
+        }
+      })
+    )
+  );
+  logger.info({ portal: "gem", keywords: keywords.length, bids: found.length }, "gem priority keyword sweep complete");
+  return found;
+}
+
 export const gemAdapter: PortalAdapter = {
   key: "gem",
   name: "Government e-Marketplace",
@@ -150,11 +208,14 @@ export const gemAdapter: PortalAdapter = {
   async scrapeAll(options: ScrapeOptions): Promise<PortalTender[]> {
     const availability = await this.checkAvailability();
     if (!availability.available) {
-      logger.warn({ portal: "gem", availability }, "GeM scrape skipped: portal unavailable");
-      return [];
+      // Thrown, not returned as an empty list: "0 tenders, success" would hide it.
+      throw new Error(availability.detail ?? "GeM is unavailable");
     }
 
     const session = await fetchSession();
+    const seen = new Set<string>();
+    // Relevant bids first; the complete listing below fills in the rest.
+    const prioritised = await sweepKeywords(session, options, seen);
     const first = await fetchPage(session, 1);
     const maxAvailablePages = Math.max(1, Math.ceil(first.numFound / PAGE_SIZE));
     // "Full" means full: GeM alone reports 48,000+ live bids (4,800+ pages),
@@ -166,11 +227,12 @@ export const gemAdapter: PortalAdapter = {
     // deliberately narrow a run). The existing gemApiRequestDelayMs/
     // gemApiConcurrency throttling is what keeps this respectful of GeM's
     // public API, not an artificial page ceiling that defeats the point of
-    // a full sweep. scrapeNew() below still passes maxPages: 1 explicitly
-    // for the fast hourly incremental check.
+    // a full sweep. scrapeNew() below handles the hourly incremental check.
     const maxPages = Math.min(options.maxPages ?? maxAvailablePages, maxAvailablePages);
 
-    const all: PortalTender[] = mapGemBidPage(first.docs);
+    const unseen = (tenders: PortalTender[]) => tenders.filter((t) => (seen.has(t.tenderId) ? false : (seen.add(t.tenderId), true)));
+    const all: PortalTender[] = [...prioritised, ...unseen(mapGemBidPage(first.docs))];
+    await options.onBatch?.(all.slice(prioritised.length));
     options.onProgress?.({ pagesScanned: 1, tendersFound: all.length, statedTotal: first.numFound });
 
     if (maxPages > 1) {
@@ -193,7 +255,8 @@ export const gemAdapter: PortalAdapter = {
             try {
               const result = await fetchPage(session, page);
               pagesScanned += 1;
-              const mapped = mapGemBidPage(result.docs);
+              const mapped = unseen(mapGemBidPage(result.docs));
+              await options.onBatch?.(mapped);
               tendersFound += mapped.length;
               options.onProgress?.({ pagesScanned, tendersFound });
               return mapped;
@@ -208,16 +271,29 @@ export const gemAdapter: PortalAdapter = {
       for (const pageTenders of pageResults) all.push(...pageTenders);
     }
 
-    const seen = new Set<string>();
-    const deduped = all.filter((t) => (seen.has(t.tenderId) ? false : (seen.add(t.tenderId), true)));
-    logger.info({ portal: "gem", count: deduped.length, statedTotal: first.numFound }, "gem scrape complete");
-    return deduped;
+    logger.info({ portal: "gem", count: all.length, statedTotal: first.numFound }, "gem scrape complete");
+    return all;
   },
 
   async scrapeNew(options: ScrapeOptions): Promise<PortalTender[]> {
-    // GeM's default sort is "Bid End Date: Oldest First" -- page 1 already
-    // surfaces the bids closing soonest, which doubles as "what's most
-    // urgent right now" for an incremental check without walking every page.
-    return this.scrapeAll({ ...options, maxPages: 1 });
+    const session = await fetchSession();
+    const seen = new Set<string>();
+    // Every live bid for a product term, however old, then the newest bids.
+    const all: PortalTender[] = await sweepKeywords(session, options, seen);
+    const publishedAfter = Date.now() - INCREMENTAL_LOOKBACK_MS;
+    const maxPages = options.maxPages ?? INCREMENTAL_MAX_PAGES;
+    for (let page = 1; page <= maxPages && !options.signal?.aborted; page += 1) {
+      const { docs } = await fetchPage(session, page, "Bid-Start-Date-Latest");
+      const mapped = mapGemBidPage(docs);
+      if (mapped.length === 0) break;
+      const recent = mapped.filter((t) => !t.publishedDate || Date.parse(t.publishedDate) >= publishedAfter);
+      const fresh = recent.filter((t) => (seen.has(t.tenderId) ? false : (seen.add(t.tenderId), true)));
+      all.push(...fresh);
+      if (fresh.length) await options.onBatch?.(fresh);
+      options.onProgress?.({ pagesScanned: page, tendersFound: all.length });
+      if (recent.length === 0) break;
+      if (env.gemApiRequestDelayMs > 0) await new Promise((r) => setTimeout(r, env.gemApiRequestDelayMs));
+    }
+    return all;
   },
 };

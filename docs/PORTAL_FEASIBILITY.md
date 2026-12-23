@@ -1,5 +1,25 @@
 # Portal feasibility — live check log (25 Jul 2026, updated 27 Jul 2026)
 
+## Update, 23 Dec 2026: GePNIC 2.x and GeM
+
+- **All 16 GePNIC portals moved to GePNIC 2.x.** The old
+  `?page=FrontEndTendersByOrganisation` pages now answer "session expired".
+  The adapter uses the public JSON service behind the new home page
+  (`/nggepnic_home_service`): organisation list, tenders per organisation and
+  tender details need no login or CAPTCHA. Site search and every document
+  download do need a CAPTCHA and are not used.
+- **GePNIC paging omits tenders.** Rows with equal dates are ordered
+  differently on each page. Assam's Urban Development Department returned 118
+  of 126 tenders with plain paging and all 126 after a second pass offset by
+  half a page, so full sweeps repeat an organisation that comes up short.
+- **GeM refuses most requests that identify as a bot.** On 23 Dec 2026, 6 of 8
+  requests with this project's User-Agent were dropped and 0 of 8 with a
+  generic one. The scraper still identifies itself, so GeM coverage is partial
+  until access is agreed with GeM or the operator decides otherwise.
+- **GeM times are Indian time** despite their `Z` suffix (checked against a bid
+  document).
+- `npm run check:portals` in `backend/` re-runs a live check of every portal.
+
 ## Update, 27 Jul 2026: Karnataka / Telangana / Andhra Pradesh / IREPS / Gujarat
 
 Deeper live investigation of the 5 portals disabled after the 26 Jul 2026
@@ -103,6 +123,11 @@ authentication, and whether the page is static HTML or requires JavaScript.
 | 21 | Bihar | eproc2.bihar.gov.in | NIC GePNIC engine (same family) | enabled |
 | 22 | Jharkhand | jharkhandtenders.gov.in | NIC GePNIC engine (same family) | enabled |
 | 23 | Assam | assamtenders.gov.in | NIC GePNIC engine (same family) | enabled |
+| 24 | Uttarakhand | uktenders.gov.in | NIC GePNIC engine; public latest-tender and organisation views verified reachable in Dec 2026 | enabled |
+
+There are **23 actual registry entries** in this table: row 3 is the GePNIC
+parent/information site and is explicitly not an adapter. Uttarakhand was
+added to correct the previous off-by-one registry count.
 
 **"Enabled" above means "registered and worth attempting" — it is not the
 same as "proven working".** Every GePNIC-family portal shares the same

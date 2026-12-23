@@ -96,7 +96,7 @@ export default function ScrapeProgressTable({ runs, loading, error }: { runs: Ru
               </td>
               <td className="num">{fmt(r.pagesScanned)}</td>
               <td>{duration(r)}</td>
-              <td title={new Date(r.startedAt).toLocaleString()}>{relativeTime(r.startedAt)}</td>
+              <td title={new Date(r.startedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{relativeTime(r.startedAt)}</td>
             </tr>
           ))}
         </tbody>

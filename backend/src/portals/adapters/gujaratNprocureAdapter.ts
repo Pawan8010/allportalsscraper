@@ -1,6 +1,6 @@
 import axios from "axios";
 import { PortalAdapter, PortalAvailability, PortalTender, ScrapeOptions } from "../portal.types";
-import { extractTenderCounts, parseClosingReport } from "./gujaratNprocureParser";
+import { GujaratRow, extractTenderCounts, parseClosingReport, reportDates, toUniqueTenders } from "./gujaratNprocureParser";
 import { withRetry } from "../../utils/retry";
 import { logger } from "../../utils/logger";
 import { env } from "../../config/env";
@@ -77,7 +77,9 @@ export const gujaratNprocureAdapter: PortalAdapter = {
   async scrapeAll(options: ScrapeOptions): Promise<PortalTender[]> {
     const calendarHtml = await withRetry(() => fetchCalendarHtml(), { retries: env.portalMaxRetries });
     const counts = extractTenderCounts(calendarHtml);
-    const dates = Object.keys(counts).sort();
+    // Past days hold only closed tenders; days after this month are not in
+    // the calendar but their reports work (checked 23 Dec 2026).
+    const dates = reportDates(counts, new Date(), env.gujaratDaysAhead);
     // The calendar widget's per-day counts are RAW ROW counts, not unique
     // tenders -- confirmed live 28 Jul 2026: one day (521 "tenders closing")
     // had only 393 distinct reference numbers, the other 128 being
@@ -89,7 +91,7 @@ export const gujaratNprocureAdapter: PortalAdapter = {
     // (below) is corrected to the true deduplicated count once known.
     const rawSum = Object.values(counts).reduce((sum, c) => sum + c, 0);
 
-    const results: PortalTender[] = [];
+    const results: GujaratRow[] = [];
     let pagesScanned = 0;
 
     for (const date of dates) {
@@ -107,16 +109,7 @@ export const gujaratNprocureAdapter: PortalAdapter = {
       }
     }
 
-    // Multiple dates can list the same tender again if it spans several
-    // closing batches on this portal, or if it's a multi-lot tender listed
-    // as several rows under one reference number -- de-duplicate by
-    // tenderId across the whole run, not just within a single day's report.
-    const seen = new Set<string>();
-    const deduped = results.filter((t) => {
-      if (seen.has(t.tenderId)) return false;
-      seen.add(t.tenderId);
-      return true;
-    });
+    const deduped = toUniqueTenders(results);
 
     // Correct the final reported total to what's actually achievable (the
     // deduplicated count), not the raw pre-dedup sum -- otherwise the

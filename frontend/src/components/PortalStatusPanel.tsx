@@ -20,7 +20,7 @@ interface Props {
 }
 
 function statusBadge(p: PortalSummary) {
-  if (!p.enabled && !p.supportsAssistedScrape) return <span className="badge muted"><PauseCircle size={12} />Disabled</span>;
+  if (!p.enabled && !p.supportsAssistedScrape) return <span className="badge muted"><PauseCircle size={12} />Switched off</span>;
   if (p.running) return <span className="badge warning"><Loader2 size={12} className="spin" />Running</span>;
   if (!p.lastRun) return <span className="badge muted"><HelpCircle size={12} />Never run</span>;
   if (p.lastRun.status === "success") return <span className="badge success"><CheckCircle2 size={12} />OK</span>;
@@ -202,7 +202,7 @@ export default function PortalStatusPanel({ portals, loading, error, onScrapeTri
               <div className="coverage snapshot-covered">
                 <div className="coverage-bar"><div className="coverage-fill complete" style={{ width: "100%" }} /></div>
                 <div className="coverage-legend">
-                  <span>Latest portal snapshot: {fmt(stated!)}</span>
+                  <span>Portal lists {fmt(stated!)}</span>
                   <span className="coverage-history">{fmt(p.tenderCount)} unique stored</span>
                 </div>
               </div>
@@ -215,19 +215,20 @@ export default function PortalStatusPanel({ portals, loading, error, onScrapeTri
                 <dt>Scraper</dt>
                 <dd>
                   {p.enabled && p.supportsAssistedScrape
-                    ? "Automatic + Assisted"
+                    ? "Automatic, or with your login"
                     : p.enabled
                     ? "Automatic"
                     : p.supportsAssistedScrape
-                    ? "Assisted only"
-                    : "Unavailable"}
+                    ? "With your login"
+                    : "Switched off"}
                 </dd>
               </div>
               <div>
                 <dt>Last success</dt>
                 <dd>
                   {p.lastSuccessfulScrapeAt
-                    ? new Date(p.lastSuccessfulScrapeAt).toLocaleString([], {
+                    ? new Date(p.lastSuccessfulScrapeAt).toLocaleString("en-IN", {
+                      timeZone: "Asia/Kolkata",
                         day: "2-digit",
                         month: "short",
                         hour: "2-digit",
@@ -293,7 +294,7 @@ export default function PortalStatusPanel({ portals, loading, error, onScrapeTri
                 </button>
               )}
 
-              {!p.enabled && !p.supportsAssistedScrape && <span className="assisted-hint">No adapter</span>}
+              {!p.enabled && !p.supportsAssistedScrape && <span className="assisted-hint">Switched off in settings</span>}
             </div>
           </div>
         );

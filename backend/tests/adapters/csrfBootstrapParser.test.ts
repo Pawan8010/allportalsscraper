@@ -1,3 +1,4 @@
+import { istDate } from "../../src/utils/dateParser";
 import fs from "fs";
 import path from "path";
 import {
@@ -24,7 +25,7 @@ describe("csrfBootstrapParser.parseCsrfBootstrapListing", () => {
     expect(first.tenderId).toBe("Nit No.109/MPLADS Dt.01.07.2026 of EE PRI, PKD 1st call");
     expect(first.title).toBe("MPLADS");
     expect(first.department).toBe("Executive Engineer, PRI Division, Penukonda");
-    expect(first.closingDate).toBe(new Date(Date.UTC(2026, 7, 3, 17, 0)).toISOString());
+    expect(first.closingDate).toBe(istDate(2026, 7, 3, 17, 0).toISOString());
   });
 
   it("parses Telangana's .update-nag markup from a real capture", () => {
@@ -63,7 +64,7 @@ describe("csrfBootstrapParser.parseCorrigendumJson", () => {
     expect(first.title).toBe("JHEP( PJHES & LJHES)");
     expect(first.department).toBe("TELANGANA POWER GENERATION CORPORATION LIMITED");
     expect(first.estimatedValue).toBe(190000);
-    expect(first.closingDate).toBe(new Date(Date.UTC(2026, 7, 6, 15, 30)).toISOString());
+    expect(first.closingDate).toBe(istDate(2026, 7, 6, 15, 30).toISOString());
   });
 
   it("omits estimatedValue when the source reports zero (not a real estimate)", () => {
@@ -82,7 +83,7 @@ describe("csrfBootstrapParser.parseCorrigendumJson", () => {
 describe("csrfBootstrapParser.parseSlashDate", () => {
   it("parses a DD/MM/YYYY HH:MM AM/PM string with an explicit year", () => {
     const date = parseSlashDate("03/08/2026 05:00 PM");
-    expect(date?.toISOString()).toBe(new Date(Date.UTC(2026, 7, 3, 17, 0)).toISOString());
+    expect(date?.toISOString()).toBe(istDate(2026, 7, 3, 17, 0).toISOString());
   });
 
   it("returns null for garbage input instead of throwing", () => {

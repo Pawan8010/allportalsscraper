@@ -2,14 +2,17 @@
 
 A production-oriented tender aggregation, scraping, search, alerting, and administration platform for Indian government procurement portals.
 
-The application collects publicly available tender listings from 22 configured procurement sources, normalises them into PostgreSQL, prevents duplicate records, ranks cross-portal search results, classifies relevance, sends keyword-matched email digests, and exposes scraper health and administration controls through a responsive Next.js dashboard.
+The application collects publicly available tender listings from 23 configured procurement sources, normalises them into PostgreSQL, prevents duplicate records, ranks cross-portal search results, classifies relevance, sends keyword-matched email digests, and exposes scraper health and administration controls through a responsive Next.js dashboard.
 
 ## Features
 
-- **22 portal registry** with independent enable flags, rate limits, adapters, and status reporting.
+- **23 portal registry** with independent enable flags, rate limits, adapters, and status reporting.
 - **Automatic full and incremental scraping** with scheduled hourly refreshes and daily full sweeps.
 - **PostgreSQL persistence** through Prisma with `(portal, tenderId)` uniqueness.
-- **Fast cross-portal search** with full-text ranking, aliases, structured tender-reference matching, multiple portal filters, multiple keyword filters, relevance filters, and pagination.
+- **Fast cross-portal search** ranked by exact phrase, title match, meaning and full text, with acronym/synonym expansion, misspelling fallback, reference-number lookup, filters (portal, keyword, state/location, category, department, value, deadline) and sorting. Limits can be typed: `cctv in Kerala under 50 lakh closing this week`.
+- **Local Ollama intelligence**: `all-minilm` embeddings for meaning-based matches, and `qwen2.5:1.5b-instruct` for summaries, keywords, eligibility, specifications and required documents. Claims the source text does not support are discarded. Everything runs in background workers; if Ollama is down, scraping and keyword search carry on.
+- **Automatic document download** for portals that publish files openly (GeM), with redirect/size/private-network safeguards, per-tender folders and PDF text extraction. GePNIC portals require a CAPTCHA for downloads, so their files are listed with a link to the portal instead; the CAPTCHA is not bypassed.
+- **Structured tender details** (value, EMD, fee, location, eligibility, document list) fetched from GePNIC portals in the background after each scrape.
 - **Tender lifecycle management** that removes closed tenders and prevents their accidental resurrection.
 - **Permanent admin deletion** that creates a database tombstone so manually deleted tenders are never imported again.
 - **Email/password authentication** using bcrypt password hashes and secure database-backed sessions.
@@ -28,6 +31,7 @@ The application collects publicly available tender listings from 22 configured p
 | Backend | Node.js, Express, TypeScript, Zod |
 | Database | PostgreSQL 16, Prisma ORM |
 | Scraping | Axios, Cheerio, Playwright for assisted sessions |
+| Local AI | Ollama + Qwen 2.5 (configurable) |
 | Scheduling | node-cron |
 | Authentication | bcryptjs, SHA-256 session-token hashes, HTTP-only cookies |
 | Email | Nodemailer, admin-managed SMTP |
@@ -333,13 +337,14 @@ flowchart TB
 5. The backend computes relevance and a content hash.
 6. The persistence service checks the permanent tombstone table.
 7. PostgreSQL inserts new records, updates changed records, or skips unchanged and suppressed records.
-8. Search queries rank stored open tenders and return paginated results.
-9. After incremental scraping, active alert subscriptions are matched.
-10. Successfully emailed tenders are recorded so the same user never receives the same tender twice.
+8. A bounded background queue archives public documents and asks the local Ollama model to extract structured requirements and summaries.
+9. Search queries combine PostgreSQL full-text/fuzzy ranking with local query understanding and semantic reranking.
+10. After incremental scraping, active alert subscriptions are matched.
+11. Successfully emailed tenders are recorded so the same user never receives the same tender twice.
 
 ## Portal Coverage
 
-The registry currently contains these 22 sources:
+The registry currently contains these 23 sources:
 
 1. Government e-Marketplace (GeM)
 2. Central Public Procurement Portal (CPPP)
@@ -363,6 +368,7 @@ The registry currently contains these 22 sources:
 20. Indian Railways E-Procurement System (IREPS, assisted OTP flow)
 21. Coal India e-Procurement
 22. Gujarat eProcurement (nProcure)
+23. Uttarakhand eProcurement
 
 See `docs/PORTAL_FEASIBILITY.md` for portal-specific interfaces and limitations.
 
@@ -374,10 +380,15 @@ See `docs/PORTAL_FEASIBILITY.md` for portal-specific interfaces and limitations.
 - npm
 - PostgreSQL 16 or a compatible managed PostgreSQL service
 - Git
+- Ollama with the configured model (`ollama pull qwen2.5:1.5b-instruct` and `ollama pull all-minilm`)
 
 ### Docker setup
 
 - Docker Desktop with Docker Compose
+
+Docker Compose starts Ollama, pulls the configured model, and installs the
+PDF extraction utility inside the backend image automatically. The first
+startup is therefore slower while the local model downloads.
 
 ## Quick Start with Docker (From Scratch)
 

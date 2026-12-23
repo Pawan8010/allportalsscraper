@@ -1,5 +1,5 @@
 import pLimit from "p-limit";
-import { prisma } from "./prisma";
+import { prisma, withDbRetry } from "./prisma";
 import { PORTAL_REGISTRY, getPortalEntry, getEnabledPortals } from "../portals/portalRegistry";
 import { PortalTender, ScrapeOptions } from "../portals/portal.types";
 import { computeContentHash } from "../utils/hash";
@@ -7,6 +7,20 @@ import { classifyRelevance } from "../utils/relevance";
 import { logger } from "../utils/logger";
 import { env } from "../config/env";
 import { runAlertCycle } from "./alertService";
+import { PRIORITY_SEARCH_TERMS, mergeSearchTerms } from "../config/businessProfile";
+
+/** The built-in product terms plus every keyword someone has an alert for. */
+export async function loadPriorityKeywords(): Promise<string[]> {
+  // Never a reason to fail a scrape: without saved keywords the built-in list still applies.
+  let saved: string[][] = [];
+  try {
+    const subscriptions = await prisma.alertSubscription.findMany({ where: { active: true }, select: { keywords: true } });
+    saved = subscriptions.map((s) => s.keywords);
+  } catch (err) {
+    logger.warn({ err: String(err) }, "alert keywords unavailable, using the built-in priority list");
+  }
+  return mergeSearchTerms(PRIORITY_SEARCH_TERMS, ...saved);
+}
 
 type Mode = "full" | "incremental";
 
@@ -49,6 +63,40 @@ export async function reconcileOrphanedRuns(): Promise<number> {
   return result.count;
 }
 
+/**
+ * Re-tags stored tenders whose relevance differs under the current rules.
+ * Run at startup, so a rule change applies to old rows without a manual step.
+ * Only changed rows are written, so a routine restart costs one read pass.
+ */
+export async function reclassifyStoredTenders(): Promise<{ checked: number; changed: number }> {
+  const PAGE = 5_000;
+  let cursor: string | undefined;
+  let checked = 0;
+  let changed = 0;
+  for (;;) {
+    const rows = await prisma.tender.findMany({
+      select: { id: true, title: true, category: true, organisation: true, department: true, relevance: true },
+      orderBy: { id: "asc" },
+      take: PAGE,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    const moves = new Map<string, string[]>();
+    for (const row of rows) {
+      const relevance = classifyRelevance(row);
+      if (relevance !== row.relevance) moves.set(relevance, [...(moves.get(relevance) ?? []), row.id]);
+    }
+    for (const [relevance, ids] of moves) {
+      await prisma.tender.updateMany({ where: { id: { in: ids } }, data: { relevance } });
+      changed += ids.length;
+    }
+    checked += rows.length;
+    if (rows.length < PAGE) break;
+    cursor = rows[rows.length - 1].id;
+  }
+  if (changed > 0) logger.info({ checked, changed }, "re-tagged tender relevance under current rules");
+  return { checked, changed };
+}
+
 function tenderToFields(t: PortalTender, portalName: string) {
   const organisation = t.organisation ?? null;
   const department = t.department ?? null;
@@ -64,6 +112,9 @@ function tenderToFields(t: PortalTender, portalName: string) {
     state: t.state ?? null,
     category,
     description: t.description ?? null,
+    eligibilityCriteria: t.eligibilityCriteria ?? null,
+    technicalSpecifications: t.technicalSpecifications ?? null,
+    requiredDocuments: t.requiredDocuments ?? [],
     // Computed once at scrape time so it's included in what
     // computeContentHash() hashes and what gets upserted -- every future
     // scrape classifies automatically, no separate batch step needed.
@@ -77,75 +128,119 @@ function tenderToFields(t: PortalTender, portalName: string) {
     status: t.status ?? null,
     tenderURL: t.tenderURL,
     documentURL: t.documentURL ?? null,
+    sourceRef: t.sourceRef ?? null,
     sourceUrl: t.tenderURL,
     sourceUpdatedAt: t.sourceUpdatedAt ? new Date(t.sourceUpdatedAt) : null,
   };
 }
 
-export async function upsertTenders(
-  tenders: PortalTender[],
-  portalName: string,
-  runId: string
-): Promise<{ inserted: number; updated: number; skipped: number; failed: number }> {
+export interface UpsertCounts {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+}
+
+const UPSERT_CHUNK = 200;
+const PROGRESS_INTERVAL_MS = 2_000;
+
+/** Drops empty values so a list re-scrape never erases details fetched later. */
+function presentFields(fields: ReturnType<typeof tenderToFields>) {
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== null && !(Array.isArray(value) && value.length === 0))
+  );
+}
+
+/**
+ * Writes tenders in chunks: one lookup for existing rows, one for tombstones,
+ * then a bulk insert and a bulk "still listed" touch. Only rows whose content
+ * changed cost an individual update.
+ */
+export async function upsertTenders(tenders: PortalTender[], portalName: string, runId: string): Promise<UpsertCounts> {
+  const totals: UpsertCounts = { inserted: 0, updated: 0, skipped: 0, failed: 0 };
+  const unique = [...new Map(tenders.map((t) => [`${t.portal}:${t.tenderId}`, t])).values()];
   const limit = pLimit(Math.max(1, env.databaseWriteConcurrency));
-  const results = await Promise.all(
-    tenders.map((t) =>
-      limit(async () => {
+
+  for (let start = 0; start < unique.length; start += UPSERT_CHUNK) {
+    const chunk = unique.slice(start, start + UPSERT_CHUNK);
+    const now = new Date();
     try {
-      const fields = tenderToFields(t, portalName);
-      const contentHash = computeContentHash(fields as Record<string, unknown>);
+      const keys = { portal: { in: [...new Set(chunk.map((t) => t.portal))] }, tenderId: { in: chunk.map((t) => t.tenderId) } };
+      const [existingRows, tombstones] = await withDbRetry(() =>
+        Promise.all([
+          prisma.tender.findMany({ where: keys, select: { id: true, portal: true, tenderId: true, contentHash: true, closingDate: true } }),
+          prisma.expiredTender.findMany({ where: keys, select: { portal: true, tenderId: true } }),
+        ])
+      );
+      const existing = new Map(existingRows.map((row) => [`${row.portal}:${row.tenderId}`, row]));
+      const suppressed = new Set(tombstones.map((row) => `${row.portal}:${row.tenderId}`));
 
-      const existing = await prisma.tender.findUnique({
-        where: { portal_tenderId: { portal: t.portal, tenderId: t.tenderId } },
-      });
-      const permanentlyExpired = await prisma.expiredTender.findUnique({
-        where: { portal_tenderId: { portal: t.portal, tenderId: t.tenderId } },
-        select: { id: true },
-      });
+      const toCreate: (ReturnType<typeof tenderToFields> & { contentHash: string; lastSeenAt: Date; lastSeenRunId: string })[] = [];
+      const toUpdate: { id: string; data: Record<string, unknown> }[] = [];
+      const unchangedIds: string[] = [];
 
-      // A tender whose own scraped closingDate is already in the past is
-      // never stored as a brand-new row -- otherwise a portal that keeps
-      // listing a closed tender for a while would just get it re-inserted
-      // on every later scrape, right after the cleanup job deletes it.
-      // Rows already in the DB keep updating normally; the cleanup job
-      // (tenderCleanupService.ts) removes those on its own schedule.
-      if (permanentlyExpired || (!existing && fields.closingDate && fields.closingDate < new Date())) {
-        return { inserted: 0, updated: 0, skipped: 1, failed: 0 };
+      for (const tender of chunk) {
+        const key = `${tender.portal}:${tender.tenderId}`;
+        const fields = tenderToFields(tender, portalName);
+        // sourceRef is an opaque handle and relevance is derived by this
+        // platform, so neither is content: a portal reissuing the handle, or a
+        // change to the relevance rules, must not make every tender look edited.
+        const { sourceRef: _sourceRef, relevance: _relevance, ...content } = fields;
+        const contentHash = computeContentHash(content);
+        const current = existing.get(key);
+        // Portals keep listing a tender for a while after it closes; storing
+        // it as new would undo the cleanup job.
+        if (suppressed.has(key) || (!current && fields.closingDate && fields.closingDate < now)) {
+          totals.skipped += 1;
+        } else if (!current) {
+          toCreate.push({ ...fields, contentHash, lastSeenAt: now, lastSeenRunId: runId });
+        } else if (current.contentHash === contentHash) {
+          unchangedIds.push(current.id);
+        } else {
+          // A new closing date means a corrigendum, so the detail record
+          // (value, EMD, documents) is fetched again. Other edits keep it.
+          const deadlineMoved = (current.closingDate?.getTime() ?? null) !== (fields.closingDate?.getTime() ?? null);
+          toUpdate.push({
+            id: current.id,
+            data: {
+              ...presentFields(fields),
+              contentHash,
+              lastSeenAt: now,
+              lastSeenRunId: runId,
+              ...(deadlineMoved ? { detailFetchedAt: null, detailAttempts: 0 } : {}),
+            },
+          });
+        }
       }
 
-      if (existing && existing.contentHash === contentHash) {
-        // Nothing changed — just bump lastSeenAt/lastSeenRunId, no full write.
-        await prisma.tender.update({
-          where: { id: existing.id },
-          data: { lastSeenAt: new Date(), lastSeenRunId: runId },
-        });
-        return { inserted: 0, updated: 0, skipped: 1, failed: 0 };
+      if (toCreate.length > 0) {
+        const { count } = await withDbRetry(() => prisma.tender.createMany({ data: toCreate, skipDuplicates: true }));
+        totals.inserted += count;
+        totals.skipped += toCreate.length - count;
       }
-
-      await prisma.tender.upsert({
-        where: { portal_tenderId: { portal: t.portal, tenderId: t.tenderId } },
-        create: { ...fields, contentHash, lastSeenAt: new Date(), lastSeenRunId: runId },
-        update: { ...fields, contentHash, lastSeenAt: new Date(), lastSeenRunId: runId },
-      });
-
-      return { inserted: existing ? 0 : 1, updated: existing ? 1 : 0, skipped: 0, failed: 0 };
+      if (unchangedIds.length > 0) {
+        await withDbRetry(() => prisma.tender.updateMany({ where: { id: { in: unchangedIds } }, data: { lastSeenAt: now, lastSeenRunId: runId } }));
+        totals.skipped += unchangedIds.length;
+      }
+      await Promise.all(
+        toUpdate.map(({ id, data }) =>
+          limit(async () => {
+            try {
+              await withDbRetry(() => prisma.tender.update({ where: { id }, data }));
+              totals.updated += 1;
+            } catch (err) {
+              totals.failed += 1;
+              logger.error({ err: String(err), id }, "tender update failed");
+            }
+          })
+        )
+      );
     } catch (err) {
-      logger.error({ err: String(err), tenderId: t.tenderId, portal: t.portal }, "upsert failed for tender");
-      return { inserted: 0, updated: 0, skipped: 0, failed: 1 };
+      totals.failed += chunk.length;
+      logger.error({ err: String(err), portal: chunk[0]?.portal, size: chunk.length }, "tender chunk failed to persist");
     }
-      })
-    )
-  );
-
-  return results.reduce(
-    (totals, result) => ({
-      inserted: totals.inserted + result.inserted,
-      updated: totals.updated + result.updated,
-      skipped: totals.skipped + result.skipped,
-      failed: totals.failed + result.failed,
-    }),
-    { inserted: 0, updated: 0, skipped: 0, failed: 0 }
-  );
+  }
+  return totals;
 }
 
 export async function scrapePortal(portalKey: string, mode: Mode, maxPages?: number): Promise<ScrapePortalResult> {
@@ -191,14 +286,37 @@ export async function scrapePortal(portalKey: string, mode: Mode, maxPages?: num
 
     const controller = new AbortController();
     let statedTotal: number | undefined;
+    const counts: UpsertCounts = { inserted: 0, updated: 0, skipped: 0, failed: 0 };
+    const persisted = new Set<string>();
+    // Portals return 10-50 rows a page. Writing them in larger groups costs
+    // the same handful of queries once instead of once per page.
+    let pending: PortalTender[] = [];
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      if (batch.length === 0) return;
+      const result = await upsertTenders(batch, entry.name, run.id);
+      for (const key of Object.keys(counts) as (keyof UpsertCounts)[]) counts[key] += result[key];
+    };
+    const persist = async (batch: PortalTender[]) => {
+      for (const tender of batch) persisted.add(tender.tenderId);
+      pending.push(...batch);
+      if (pending.length >= UPSERT_CHUNK) await flush();
+    };
+    let progressSavedAt = 0;
     const options: ScrapeOptions = {
       runId: run.id,
       mode,
       maxPages,
+      priorityKeywords: await loadPriorityKeywords(),
       signal: controller.signal,
+      onBatch: persist,
       onProgress: (p) => {
         liveProgress.set(run.id, p);
         if (p.statedTotal !== undefined) statedTotal = p.statedTotal;
+        // The final counts are written when the run ends.
+        if (Date.now() - progressSavedAt < PROGRESS_INTERVAL_MS) return;
+        progressSavedAt = Date.now();
         prisma.scrapeRun
           .update({
             where: { id: run.id },
@@ -208,15 +326,22 @@ export async function scrapePortal(portalKey: string, mode: Mode, maxPages?: num
       },
     };
 
-    const tenders = mode === "full" ? await entry.adapter.scrapeAll(options) : await entry.adapter.scrapeNew(options);
-    const counts = await upsertTenders(tenders, entry.name, run.id);
+    let tenders: PortalTender[];
+    try {
+      tenders = mode === "full" ? await entry.adapter.scrapeAll(options) : await entry.adapter.scrapeNew(options);
+      await persist(tenders.filter((tender) => !persisted.has(tender.tenderId)));
+    } finally {
+      // Keep what was collected even when the portal fails part-way.
+      await flush();
+    }
 
-    const finalStatus = counts.failed > 0 && counts.failed === tenders.length && tenders.length > 0 ? "partial" : "success";
+    const finalStatus = counts.failed === 0 ? "success" : counts.failed >= tenders.length ? "failed" : "partial";
 
     await prisma.scrapeRun.update({
       where: { id: run.id },
       data: {
         status: finalStatus,
+        pagesScanned: liveProgress.get(run.id)?.pagesScanned,
         tendersFound: tenders.length,
         inserted: counts.inserted,
         updated: counts.updated,

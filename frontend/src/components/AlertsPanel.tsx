@@ -74,7 +74,7 @@ export default function AlertsPanel() {
           <BellRing size={15} style={{ verticalAlign: "middle", marginRight: 6 }} />
           Keyword alerts
         </div>
-        <p style={{ color: "var(--text-secondary)", fontSize: 13, marginTop: 0 }}>
+        <p style={{ color: "var(--text-secondary)", marginTop: 0 }}>
           Pick the keywords you want to be emailed about. Partial words match too: for example, <strong>therm</strong>
           matches <strong>thermal</strong>. New matching tenders are checked after every scrape cycle and sent as one digest
           — the same tender is never emailed twice. Add up to 10 recipients separated by commas.

@@ -1,4 +1,5 @@
 import { PortalTender } from "../portal.types";
+import { istDate } from "../../utils/dateParser";
 
 /**
  * Karnataka migrated its live tender data to a new Angular SPA,
@@ -33,6 +34,7 @@ export interface KpppTender {
   locationId?: number | null;
   locationName?: string | null;
   workCategoryName?: string | null;
+  ecv?: number | null; // estimated contract value, in rupees
 }
 
 /**
@@ -43,15 +45,13 @@ export function parseKpppDate(raw: string | null | undefined): Date | null {
   const match = raw.trim().match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})$/);
   if (!match) return null;
   const [, dayStr, monthStr, yearStr, hourStr, minStr, secStr] = match;
-  const date = new Date(
-    Date.UTC(
-      parseInt(yearStr, 10),
-      parseInt(monthStr, 10) - 1,
-      parseInt(dayStr, 10),
-      parseInt(hourStr, 10),
-      parseInt(minStr, 10),
-      parseInt(secStr, 10)
-    )
+  const date = istDate(
+    parseInt(yearStr, 10),
+    parseInt(monthStr, 10) - 1,
+    parseInt(dayStr, 10),
+    parseInt(hourStr, 10),
+    parseInt(minStr, 10),
+    parseInt(secStr, 10)
   );
   return isNaN(date.getTime()) ? null : date;
 }
@@ -67,6 +67,8 @@ export function mapKpppTender(t: KpppTender): PortalTender | null {
     title,
     department: t.deptName ?? undefined,
     state: "Karnataka",
+    location: t.locationName ?? undefined,
+    estimatedValue: t.ecv && t.ecv > 0 ? t.ecv : undefined,
     category: t.categoryText ?? t.category ?? "Government eProcurement",
     description: (t.description ?? "").replace(/\s+/g, " ").trim() || undefined,
     publishedDate: parseKpppDate(t.publishedDate)?.toISOString(),

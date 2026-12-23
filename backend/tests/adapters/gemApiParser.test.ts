@@ -25,7 +25,7 @@ describe("gemApiParser.mapGemBidPage", () => {
     expect(first!.department).toBe("Department of Military Affairs");
     expect(first!.organisation).toBe("Ministry of Defence");
     expect(first!.tenderURL).toBe("https://bidplus.gem.gov.in/showbidDocument/9389707");
-    expect(first!.publishedDate).toBe("2026-05-27T18:47:41.000Z");
+    expect(first!.publishedDate).toBe("2026-05-27T13:17:41.000Z");
     expect(first!.closingDate).toBeDefined();
   });
 

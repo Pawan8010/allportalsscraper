@@ -26,7 +26,7 @@ export default function SignupPage() {
   }
 
   return (
-    <AuthShell eyebrow="Create your workspace" title="Start tracking tenders" subtitle="Create an account and turn thousands of portal listings into focused opportunities.">
+    <AuthShell title="Start tracking tenders" subtitle="Create an account and turn thousands of portal listings into focused opportunities.">
         <form onSubmit={handleSubmit}>
           <div className="auth-field">
             <label htmlFor="email">Email</label>
@@ -51,7 +51,7 @@ export default function SignupPage() {
               required
               minLength={8}
             /></div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>At least 8 characters.</div>
+            <div style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 4 }}>At least 8 characters.</div>
           </div>
 
           {error && (

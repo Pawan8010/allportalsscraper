@@ -29,3 +29,6 @@ start-frontend.ps1
 # Local database backups -- will contain password hashes/emails once real
 # users exist, must never be committed.
 backend/backups/
+
+# Downloaded tender documents -- runtime data, not source.
+backend/data/

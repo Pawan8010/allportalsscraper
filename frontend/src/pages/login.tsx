@@ -26,7 +26,7 @@ export default function LoginPage() {
   }
 
   return (
-    <AuthShell eyebrow="Secure access" title="Welcome back" subtitle="Sign in to search live tenders, manage alerts, and monitor every portal.">
+    <AuthShell title="Welcome back" subtitle="Sign in to search live tenders, manage alerts, and monitor every portal.">
         <form onSubmit={handleSubmit}>
           <div className="auth-field">
             <label htmlFor="email">Email</label>

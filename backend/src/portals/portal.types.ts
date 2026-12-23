@@ -1,3 +1,5 @@
+import type { TenderDetail } from "./adapters/gepnicApiParser";
+
 export interface PortalTender {
   portal: string;
   tenderId: string;
@@ -8,6 +10,9 @@ export interface PortalTender {
   state?: string;
   category?: string;
   description?: string;
+  eligibilityCriteria?: string;
+  technicalSpecifications?: string;
+  requiredDocuments?: string[];
   estimatedValue?: number;
   emdAmount?: number;
   tenderFee?: number;
@@ -17,6 +22,8 @@ export interface PortalTender {
   status?: string;
   tenderURL: string;
   documentURL?: string;
+  /** The portal's own opaque id for this tender, passed back to fetchDetail(). */
+  sourceRef?: string;
   sourceUpdatedAt?: string;
 }
 
@@ -25,8 +32,18 @@ export interface ScrapeOptions {
   mode: "full" | "incremental";
   maxPages?: number;
   sinceDate?: string;
+  /**
+   * Product terms to fetch first, on portals with a public keyword search
+   * (GeM). Built from the business profile plus every saved alert keyword.
+   */
+  priorityKeywords?: string[];
   signal?: AbortSignal;
   onProgress?: (progress: ScrapeProgress) => void;
+  /**
+   * Persists tenders as they arrive, so a long sweep shows results early and
+   * an interrupted one keeps its progress. Adapters still return the full list.
+   */
+  onBatch?: (tenders: PortalTender[]) => Promise<void>;
 }
 
 export interface ScrapeProgress {
@@ -68,6 +85,8 @@ export interface PortalAdapter {
   scrapePage?(page: number): Promise<PortalTender[]>;
   scrapeAll(options: ScrapeOptions): Promise<PortalTender[]>;
   scrapeNew(options: ScrapeOptions): Promise<PortalTender[]>;
+  /** Structured detail (value, EMD, location, documents) for one tender. */
+  fetchDetail?(sourceRef: string): Promise<TenderDetail>;
 }
 
 export interface PortalRateLimit {

@@ -16,10 +16,12 @@ function clean(value: unknown): string | null {
   return text || null;
 }
 
+// GeM suffixes its times with "Z" although they are Indian time: a bid listed
+// as ending 2026-12-29T12:00:00Z says 29-12-2026 12:00 in its own document.
 function isoDate(value: unknown): string | undefined {
   const text = clean(value);
   if (!text) return undefined;
-  const date = new Date(text);
+  const date = new Date(text.replace(/Z$/i, "+05:30"));
   return isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 

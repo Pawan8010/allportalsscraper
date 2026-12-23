@@ -64,13 +64,8 @@ export default function DemoShowcase() {
   }, []);
 
   return (
-    <div className="demo-showcase" aria-hidden="true">
+    <div aria-hidden="true">
       <div className="demo-window">
-        <div className="demo-window-bar">
-          <span className="demo-dot" />
-          <span className="demo-dot" />
-          <span className="demo-dot" />
-        </div>
         <div className="demo-search-field">
           <Search size={14} />
           <span className="demo-typed">
@@ -96,6 +91,7 @@ export default function DemoShowcase() {
             </div>
           ))}
         </div>
+        <p className="demo-note">Example results</p>
       </div>
     </div>
   );

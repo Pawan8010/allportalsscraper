@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { Loader2, RefreshCw, Search, SlidersHorizontal, Sparkles } from "lucide-react";
 import {
   getPortals,
   getStats,
@@ -11,6 +11,8 @@ import {
   TenderRow,
   ApiError,
   PAGE_SIZE,
+  SearchSort,
+  SearchResponse,
   permanentlyDeleteTender,
 } from "@/lib/api";
 import { useToast } from "@/lib/toast";
@@ -27,7 +29,36 @@ import { SkeletonTenderList } from "./Skeleton";
 import { KEYWORD_CHIPS } from "@/lib/keywordChips";
 import { useAuth } from "@/lib/authContext";
 
-const SEARCH_DEBOUNCE_MS = 350;
+const SEARCH_DEBOUNCE_MS = 250;
+// While the local AI works out other terms for a query, the search is asked
+// again every few seconds, for at most about a minute.
+const EXPANSION_POLL_MS = 3_000;
+const EXPANSION_MAX_POLLS = 20;
+
+const WEAK_MATCH_NOTE: Record<string, string> = {
+  partial: "No tender has every word, so these match the beginnings of your words.",
+  "some-words": "No tender has every word, so these match most of them.",
+  fuzzy: "No tender has these words, so these are similar spellings.",
+};
+const VISIBLE_KEYWORDS = 8;
+
+const RELEVANCE_OPTIONS = [
+  { id: undefined, label: "All tenders" },
+  { id: "relevant", label: "Relevant" },
+  { id: "unclassified", label: "Possibly relevant" },
+  { id: "irrelevant", label: "Not our products" },
+];
+
+function describeApplied(applied: SearchResponse["appliedFilters"] | null): string[] {
+  if (!applied) return [];
+  const lakh = (n: number) => (n >= 1e7 ? `₹${n / 1e7} crore` : `₹${n / 1e5} lakh`);
+  return [
+    applied.state && `In ${applied.state}`,
+    applied.minValue && `Above ${lakh(applied.minValue)}`,
+    applied.maxValue && `Under ${lakh(applied.maxValue)}`,
+    applied.closingBefore && `Closing by ${new Date(applied.closingBefore).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}`,
+  ].filter((label): label is string => Boolean(label));
+}
 
 export default function Dashboard() {
   const toast = useToast();
@@ -51,6 +82,16 @@ export default function Dashboard() {
   const [departmentFilter, setDepartmentFilter] = useState("");
   const [minValue, setMinValue] = useState("");
   const [maxValue, setMaxValue] = useState("");
+  const [closingBy, setClosingBy] = useState("");
+  const [sort, setSort] = useState<SearchSort>("relevance");
+  const [showAllKeywords, setShowAllKeywords] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [applied, setApplied] = useState<SearchResponse["appliedFilters"] | null>(null);
+  const [semanticApplied, setSemanticApplied] = useState(false);
+  const [matchQuality, setMatchQuality] = useState<SearchResponse["matchQuality"]>("exact");
+  const [aiExpansion, setAiExpansion] = useState<SearchResponse["aiExpansion"]>(null);
+  const [expansionPoll, setExpansionPoll] = useState(0);
+  const expansionPolls = useRef({ key: "", count: 0 });
 
   const [results, setResults] = useState<TenderRow[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -140,11 +181,18 @@ export default function Dashboard() {
           department: departmentFilter || undefined,
           minValue: minValue === "" ? undefined : Number(minValue),
           maxValue: maxValue === "" ? undefined : Number(maxValue),
+          // The chosen day counts in full, in Indian time.
+          toDate: closingBy ? new Date(`${closingBy}T23:59:59+05:30`).toISOString() : undefined,
+          sort,
           page,
         },
         controller.signal
       );
       setResults(res.data);
+      setApplied(res.appliedFilters);
+      setSemanticApplied(Boolean(res.semanticApplied));
+      setMatchQuality(res.matchQuality ?? "exact");
+      setAiExpansion(res.aiExpansion ?? null);
       setTotal(res.totalMatching);
       setTotalPages(res.pagination.totalPages);
     } catch (err) {
@@ -156,7 +204,22 @@ export default function Dashboard() {
     } finally {
       if (abortRef.current === controller) setSearchLoading(false);
     }
-  }, [debouncedQuery, selectedPortals, selectedKeywords, selectedRelevance, stateFilter, categoryFilter, departmentFilter, minValue, maxValue, page]);
+    // expansionPoll only re-runs the same search once the AI terms are ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedQuery, selectedPortals, selectedKeywords, selectedRelevance, stateFilter, categoryFilter, departmentFilter, minValue, maxValue, closingBy, sort, page, expansionPoll]);
+
+  // Ask again while the local AI is still expanding this query.
+  useEffect(() => {
+    if (aiExpansion?.status !== "pending") return;
+    const key = debouncedQuery;
+    if (expansionPolls.current.key !== key) expansionPolls.current = { key, count: 0 };
+    if (expansionPolls.current.count >= EXPANSION_MAX_POLLS) return;
+    const timer = setTimeout(() => {
+      expansionPolls.current.count += 1;
+      setExpansionPoll((n) => n + 1);
+    }, EXPANSION_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [aiExpansion, debouncedQuery]);
 
   const refreshAll = useCallback(
     (opts: { silent?: boolean } = {}) => {
@@ -208,6 +271,22 @@ export default function Dashboard() {
     setTab("search");
   }
 
+  /** Every filter change starts again from page one. */
+  function change<T>(set: (value: T) => void) {
+    return (value: T) => {
+      setPage(1);
+      set(value);
+    };
+  }
+
+  function clearFilters() {
+    setPage(1);
+    setSelectedPortals([]);
+    setSelectedKeywords([]);
+    setSelectedRelevance(undefined);
+    for (const reset of [setStateFilter, setCategoryFilter, setDepartmentFilter, setMinValue, setMaxValue, setClosingBy]) reset("");
+  }
+
   /** Explicit Enter/Search-button path: skip the debounce timer entirely. */
   function handleSearchNow() {
     setPage(1);
@@ -219,7 +298,7 @@ export default function Dashboard() {
     try {
       const res = await triggerScrapeAll(mode);
       if (!res.accepted) {
-        toast.info("A full sweep is already running — watch its progress under Activity.");
+        toast.info("An update is already running. See its progress under Activity.");
       } else {
         const busy = res.skipped.filter((s) => s.reason === "already-running").length;
         // Report what actually happened: a sweep that skipped half the
@@ -268,9 +347,9 @@ export default function Dashboard() {
     : portalsError
     ? "Portal status unavailable"
     : tab === "search"
-    ? `Searching ${stats ? stats.totalTenders.toLocaleString("en-IN") : "—"} tenders across ${enabledCount} live portals`
+    ? `${stats ? stats.totalTenders.toLocaleString("en-IN") : "—"} open tenders from ${enabledCount} portals`
     : tab === "portals"
-    ? `${enabledCount} of ${portals.length} portals have a working scraper`
+    ? `${enabledCount} of ${portals.length} portals update automatically`
     : `${runs.length} recent run${runs.length === 1 ? "" : "s"}${activeRuns > 0 ? ` — ${activeRuns} in progress` : ""}`;
 
   return (
@@ -284,129 +363,136 @@ export default function Dashboard() {
       lastUpdated={lastUpdated}
       subtitle={subtitle}
     >
-      <StatsBar stats={stats} loading={statsLoading} />
-
-      {gapToScrape > 0 && (
-        <div className="banner">
-          <RefreshCw size={16} />
-          <span>
-            Portals report <strong>{stats!.totalReported.toLocaleString("en-IN")}</strong> tenders total; you have{" "}
-            <strong>{stats!.totalTenders.toLocaleString("en-IN")}</strong> stored — about{" "}
-            <strong>{gapToScrape.toLocaleString("en-IN")}</strong> more available. Run a full sweep to catch up.
-          </span>
-        </div>
-      )}
-
       {tab === "search" && (
         <>
-          <div className="card">
-            <div className="section-title">Search</div>
-            <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
+          <section className="search-hero">
+            <div className="search-bar">
               <div className="search-field">
-                <Search size={16} />
+                <Search size={20} />
                 <input
                   className="input"
-                  placeholder="Search by bid number, thermal camera, LRF, NVG, department, state…"
+                  aria-label="Search tenders"
+                  placeholder="Product, tender ID, department or state"
                   value={query}
-                  onChange={(e) => {
-                    setPage(1);
-                    setQuery(e.target.value);
-                  }}
+                  onChange={(e) => change(setQuery)(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleSearchNow()}
                 />
               </div>
-              <button className="btn" onClick={handleSearchNow}>
-                Search
+              <button className="btn" onClick={handleSearchNow}>Search</button>
+            </div>
+            <p className="search-hint">Try “CCTV camera in Kerala under 50 lakh” or “drone closing this week”</p>
+            <div className="chip-row">
+              {KEYWORD_CHIPS.filter((k, i) => showAllKeywords || i < VISIBLE_KEYWORDS || selectedKeywords.includes(k)).map((k) => (
+                <button key={k} type="button" aria-pressed={selectedKeywords.includes(k)} className={`chip ${selectedKeywords.includes(k) ? "active" : ""}`} onClick={() => toggleKeyword(k)}>
+                  {k}
+                </button>
+              ))}
+              <button type="button" className="link-btn" onClick={() => setShowAllKeywords((v) => !v)}>
+                {showAllKeywords ? "Show fewer" : `Show all ${KEYWORD_CHIPS.length}`}
               </button>
             </div>
+          </section>
 
-            <div style={{ marginBottom: 12 }}>
-              <div className="section-title">Keywords</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {KEYWORD_CHIPS.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`chip ${selectedKeywords.includes(k) ? "active" : ""}`}
-                    onClick={() => toggleKeyword(k)}
-                  >
-                    {k}
-                  </button>
+          <StatsBar stats={stats} loading={statsLoading} />
+
+          <div className="search-layout">
+            <aside className={`card filters ${filtersOpen ? "open" : ""}`}>
+              <div className="filters-head">
+                <h2 className="section-title">Filters</h2>
+                <button type="button" className="link-btn" onClick={clearFilters}>Clear all</button>
+              </div>
+              <fieldset>
+                <legend>Show</legend>
+                {RELEVANCE_OPTIONS.map((option) => (
+                  <label className="option" key={option.label}>
+                    <input type="radio" name="relevance" checked={selectedRelevance === option.id} onChange={() => change(setSelectedRelevance)(option.id)} />
+                    {option.label}
+                  </label>
                 ))}
-              </div>
-            </div>
+              </fieldset>
+              <label className="field"><span>State or city</span><input className="input" value={stateFilter} onChange={(e) => change(setStateFilter)(e.target.value)} /></label>
+              <label className="field"><span>Category or specification</span><input className="input" value={categoryFilter} onChange={(e) => change(setCategoryFilter)(e.target.value)} /></label>
+              <label className="field"><span>Department</span><input className="input" value={departmentFilter} onChange={(e) => change(setDepartmentFilter)(e.target.value)} /></label>
+              <fieldset>
+                <legend>Estimated value in rupees</legend>
+                <div className="field-pair">
+                  <input className="input" inputMode="numeric" aria-label="Lowest value" placeholder="From" value={minValue} onChange={(e) => change(setMinValue)(e.target.value.replace(/[^\d.]/g, ""))} />
+                  <input className="input" inputMode="numeric" aria-label="Highest value" placeholder="To" value={maxValue} onChange={(e) => change(setMaxValue)(e.target.value.replace(/[^\d.]/g, ""))} />
+                </div>
+              </fieldset>
+              <label className="field"><span>Closing on or before</span><input className="input" type="date" value={closingBy} onChange={(e) => change(setClosingBy)(e.target.value)} /></label>
+              <PortalFilter portals={portals} selected={selectedPortals} onChange={change(setSelectedPortals)} />
+            </aside>
 
-            <PortalFilter
-              portals={portals}
-              selected={selectedPortals}
-              onChange={(keys) => {
-                setPage(1);
-                setSelectedPortals(keys);
-              }}
-            />
-
-            <div style={{ marginTop: 12 }}>
-              <div className="section-title">Smart filters</div>
-              <div className="filter-grid">
-                <input className="input" placeholder="State / location" value={stateFilter} onChange={(e) => { setPage(1); setStateFilter(e.target.value); }} />
-                <input className="input" placeholder="Category / specification" value={categoryFilter} onChange={(e) => { setPage(1); setCategoryFilter(e.target.value); }} />
-                <input className="input" placeholder="Department / organisation" value={departmentFilter} onChange={(e) => { setPage(1); setDepartmentFilter(e.target.value); }} />
-                <input className="input" inputMode="decimal" placeholder="Minimum estimated value" value={minValue} onChange={(e) => { setPage(1); setMinValue(e.target.value); }} />
-                <input className="input" inputMode="decimal" placeholder="Maximum estimated value" value={maxValue} onChange={(e) => { setPage(1); setMaxValue(e.target.value); }} />
-              </div>
-            </div>
-
-            <div style={{ marginTop: 12 }}>
-              <div className="section-title">Relevance</div>
-              <div className="relevance-filter-grid">
-                {[
-                  { id: undefined, label: "All", description: "Every matching tender" },
-                  { id: "relevant", label: "Relevant", description: "Defence and complete systems" },
-                  { id: "irrelevant", label: "Parts/Non-defence", description: "Spares, repairs, and civilian use" },
-                  { id: "unclassified", label: "Unclassified", description: "Not enough context to decide" },
-                ].map((opt) => (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    className={`relevance-filter ${selectedRelevance === opt.id ? "active" : ""}`}
-                    onClick={() => {
-                      setPage(1);
-                      setSelectedRelevance(opt.id);
-                    }}
-                  >
-                    <strong>{opt.label}</strong>
-                    <span>{opt.description}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="card">
-            <div className="section-title">
-              Results {!searchLoading && !searchError && <span style={{ color: "var(--text-muted)" }}>({total.toLocaleString("en-IN")} matching)</span>}
-            </div>
-            {searchLoading && <SkeletonTenderList />}
-            {!searchLoading && searchError && (
-              <div className="error-state">
-                Unable to load results — {searchError}{" "}
-                <button className="btn small secondary" onClick={() => runSearch()}>
-                  Retry
+            <section aria-busy={searchLoading}>
+              <div className="results-head">
+                <h2>{searchError ? "Results" : searchLoading && results.length === 0 ? "Searching…" : `${total.toLocaleString("en-IN")} tender${total === 1 ? "" : "s"}`}</h2>
+                <button type="button" className="btn small secondary filters-toggle" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((v) => !v)}>
+                  <SlidersHorizontal size={16} /> Filters
                 </button>
+                <select className="select" aria-label="Sort results" value={sort} onChange={(e) => change(setSort)(e.target.value as SearchSort)}>
+                  <option value="relevance">Best match first</option>
+                  <option value="closing">Closing soonest</option>
+                  <option value="newest">Newest first</option>
+                  <option value="value">Highest value</option>
+                </select>
               </div>
-            )}
-            {!searchLoading && !searchError && results.length === 0 && (
-              <div className="empty-state">No tenders match your search yet.</div>
-            )}
-            {!searchLoading && !searchError && results.map((t) => <TenderCard key={t.id} tender={t} canDelete={user?.role === "admin"} deleting={deletingTenderId === t.id} onDelete={handleDeleteTender} />)}
-            {!searchLoading && !searchError && (
-              <Pagination page={page} totalPages={totalPages} total={total} pageSize={PAGE_SIZE} onPageChange={setPage} />
-            )}
+              {(describeApplied(applied).length > 0 || semanticApplied || aiExpansion?.status === "pending" || Boolean(aiExpansion?.terms.length)) && (
+                <div className="applied">
+                  {describeApplied(applied).length > 0 && <>From your search: {describeApplied(applied).map((label) => <span className="badge" key={label}>{label}</span>)}</>}
+                  {semanticApplied && (
+                    <span className="badge ai" title="The local AI also matched tenders that describe the same item in other words.">
+                      <Sparkles size={13} /> Includes matches by meaning
+                    </span>
+                  )}
+                  {aiExpansion?.status === "pending" && (
+                    <span className="badge ai" title="The local AI model is working out the words tenders use for this. Results update when it is done.">
+                      <Loader2 size={13} className="spin" /> Local AI is finding related terms…
+                    </span>
+                  )}
+                  {aiExpansion?.status === "ready" && aiExpansion.terms.length > 0 && (
+                    <>
+                      <span title="Suggested by the local AI model and searched as well.">AI also searched for:</span>
+                      {aiExpansion.terms.map((term) => (
+                        <span className="badge ai" key={term}>{term}</span>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+              {!searchLoading && results.length > 0 && matchQuality && WEAK_MATCH_NOTE[matchQuality] && (
+                <div className="applied weak-match">{WEAK_MATCH_NOTE[matchQuality]}</div>
+              )}
+              {/* Earlier results stay on screen while the next ones load. */}
+              {searchLoading && results.length === 0 && <SkeletonTenderList />}
+              {!searchLoading && searchError && (
+                <div className="error-state">
+                  Results could not be loaded: {searchError}{" "}
+                  <button className="btn small secondary" onClick={() => runSearch()}>Try again</button>
+                </div>
+              )}
+              {!searchLoading && !searchError && results.length === 0 && (
+                <div className="empty-state">No open tenders match. Try fewer words, or clear the filters.</div>
+              )}
+              {!searchError && results.map((t) => <TenderCard key={t.id} tender={t} canDelete={user?.role === "admin"} deleting={deletingTenderId === t.id} onDelete={handleDeleteTender} />)}
+              {!searchError && results.length > 0 && (
+                <Pagination page={page} totalPages={totalPages} total={total} pageSize={PAGE_SIZE} onPageChange={setPage} />
+              )}
+            </section>
           </div>
         </>
       )}
 
       {tab === "portals" && (
+        <>
+        {gapToScrape > 0 && (
+          <div className="banner">
+            <RefreshCw size={18} />
+            <span>
+              Portals list <strong>{stats!.totalReported.toLocaleString("en-IN")}</strong> tenders and <strong>{stats!.totalTenders.toLocaleString("en-IN")}</strong> are stored. Run a full update to collect the rest.
+            </span>
+          </div>
+        )}
         <PortalStatusPanel
           portals={portals}
           loading={portalsLoading}
@@ -414,11 +500,12 @@ export default function Dashboard() {
           onScrapeTriggered={refreshAll}
           onViewTenders={showPortalTenders}
         />
+        </>
       )}
 
       {tab === "activity" && (
         <div className="card">
-          <div className="section-title">Recent scrape runs</div>
+          <div className="section-title">Recent updates</div>
           <ScrapeProgressTable runs={runs} loading={runsLoading} error={runsError} />
         </div>
       )}

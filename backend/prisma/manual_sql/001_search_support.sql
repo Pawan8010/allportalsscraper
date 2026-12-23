@@ -5,24 +5,23 @@
 -- tsvector columns or extensions cleanly. This file is idempotent — safe to
 -- re-run.
 --
--- IMPORTANT: this step is NOT tracked by Prisma's migration history at all.
--- If the database schema is ever rebuilt from the tracked migrations alone
--- (a fresh `prisma migrate deploy` against an empty database, restoring
--- from a backup that only captured table data, etc.), search_vector and
--- these indexes will silently be missing and every full-text/keyword search
--- request will 500 with `column "search_vector" does not exist` -- this is
--- not hypothetical, it happened for real on 29 Jul 2026 after the database
--- was accidentally wiped and rebuilt. Re-run this file by hand any time the
--- schema is rebuilt from scratch.
+-- Current deployments create this through the tracked Prisma migrations.
+-- This file remains as a repair helper for databases created by older
+-- revisions of the project.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
+CREATE OR REPLACE FUNCTION tender_keywords_text(TEXT[]) RETURNS TEXT
+  LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT array_to_string($1, ' ') $$;
+DROP INDEX IF EXISTS tender_search_vector_idx;
+ALTER TABLE "Tender" DROP COLUMN IF EXISTS search_vector;
 ALTER TABLE "Tender"
-  ADD COLUMN IF NOT EXISTS search_vector tsvector
+  ADD COLUMN search_vector tsvector
   GENERATED ALWAYS AS (
     setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
     setweight(to_tsvector('english', coalesce(organisation, '') || ' ' || coalesce(department, '')), 'B') ||
-    setweight(to_tsvector('english', coalesce(description, '') || ' ' || coalesce(category, '')), 'C')
+    setweight(to_tsvector('english', coalesce(description, '') || ' ' || coalesce(category, '') || ' ' || coalesce("aiCategory", '') || ' ' || coalesce(tender_keywords_text("aiKeywords"), '')), 'C') ||
+    setweight(to_tsvector('english', coalesce("aiSummary", '') || ' ' || coalesce("technicalSpecifications", '') || ' ' || coalesce("eligibilityCriteria", '')), 'D')
   ) STORED;
 
 CREATE INDEX IF NOT EXISTS tender_search_vector_idx ON "Tender" USING GIN (search_vector);

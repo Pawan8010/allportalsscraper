@@ -29,7 +29,7 @@ export const env = {
     .filter(Boolean),
 
   portalScrapeEnabled: bool("PORTAL_SCRAPE_ENABLED", true),
-  portalConcurrency: num("PORTAL_CONCURRENCY", 3),
+  portalConcurrency: num("PORTAL_CONCURRENCY", 6),
   portalRequestDelayMs: num("PORTAL_REQUEST_DELAY_MS", 500),
   portalMaxRetries: num("PORTAL_MAX_RETRIES", 3),
   portalTimeoutMs: num("PORTAL_TIMEOUT_MS", 45000),
@@ -58,6 +58,15 @@ export const env = {
   // also speeds up (and stresses) every other portal's scraper.
   gemApiConcurrency: num("GEM_API_CONCURRENCY", 5),
   gemApiRequestDelayMs: num("GEM_API_REQUEST_DELAY_MS", 300),
+  // GeM's firewall drops requests whose User-Agent it does not recognise
+  // (checked 23 Dec 2026: every custom name, honest or not, was dropped;
+  // the HTTP library's own default was served). Empty sends that default.
+  // Its robots.txt does not disallow the bid listing used here.
+  gemUserAgent: process.env.GEM_USER_AGENT ?? "",
+  // Pages fetched per priority keyword in GeM's own search (10 bids a page).
+  gemKeywordMaxPages: num("GEM_KEYWORD_MAX_PAGES", 30),
+  // Gujarat's closing report is read one day at a time, this far ahead.
+  gujaratDaysAhead: num("GUJARAT_DAYS_AHEAD", 60),
 
   logLevel: process.env.LOG_LEVEL ?? "info",
 
@@ -101,4 +110,28 @@ export const env = {
   backupEnabled: bool("BACKUP_ENABLED", true),
   backupCron: process.env.BACKUP_CRON ?? "0 4 * * *",
   backupRetentionDays: num("BACKUP_RETENTION_DAYS", 14),
+
+  // --- Local AI (Ollama only; tender data never leaves this machine) ---
+  ollamaEnabled: bool("OLLAMA_ENABLED", true),
+  ollamaBaseUrl: process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434",
+  ollamaModel: process.env.OLLAMA_MODEL ?? "qwen2.5:1.5b-instruct",
+  // Must produce 384-dimension vectors to match the "embedding" column.
+  ollamaEmbedModel: process.env.OLLAMA_EMBED_MODEL ?? "all-minilm",
+  // Generous because a CPU-only laptop needs a minute or more per document.
+  ollamaTimeoutMs: num("OLLAMA_TIMEOUT_MS", 240_000),
+  // How long a search waits for the query embedding before going keyword-only.
+  ollamaSearchTimeoutMs: num("OLLAMA_SEARCH_TIMEOUT_MS", 800),
+  // "relevant" summarises tenders tagged relevant plus alert matches; "all"
+  // works through everything; "off" leaves summaries to the on-demand button.
+  aiAutoEnrich: process.env.AI_AUTO_ENRICH ?? "relevant",
+  enrichmentWorkersEnabled: bool("ENRICHMENT_WORKERS_ENABLED", true),
+  // Pause between detail requests to any one portal.
+  detailRequestDelayMs: num("DETAIL_REQUEST_DELAY_MS", 700),
+
+  // Documents are written below this directory using portal/tender-id
+  // subdirectories. Remote URLs are still validated before every request.
+  documentDownloadEnabled: bool("DOCUMENT_DOWNLOAD_ENABLED", true),
+  documentStorageDir: process.env.DOCUMENT_STORAGE_DIR ?? "./data/documents",
+  documentMaxBytes: num("DOCUMENT_MAX_BYTES", 25 * 1024 * 1024),
+  documentTimeoutMs: num("DOCUMENT_TIMEOUT_MS", 30_000),
 };

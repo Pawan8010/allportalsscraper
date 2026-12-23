@@ -141,6 +141,7 @@ export const PORTAL_REGISTRY: PortalRegistryEntry[] = [
   gepnicState("odisha", "Odisha eProcurement", "https://tendersodisha.gov.in/nicgep/app", "Odisha"),
   gepnicState("jharkhand", "Jharkhand eProcurement", "https://jharkhandtenders.gov.in/nicgep/app", "Jharkhand"),
   gepnicState("assam", "Assam eProcurement", "https://assamtenders.gov.in/nicgep/app", "Assam"),
+  gepnicState("uttarakhand", "Uttarakhand eProcurement", "https://uktenders.gov.in/nicgep/app", "Uttarakhand"),
   {
     key: "bihar",
     name: "Bihar eProcurement",

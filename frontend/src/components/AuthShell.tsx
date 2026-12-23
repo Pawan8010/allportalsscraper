@@ -1,54 +1,33 @@
 import { ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, Database, Radar, Search, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BellRing, Radar, Search, ShieldCheck } from "lucide-react";
 
-interface Props {
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-  children: ReactNode;
-}
-
-export default function AuthShell({ eyebrow, title, subtitle, children }: Props) {
+export default function AuthShell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
-    <div className="auth-page auth-page-cinematic">
-      <div className="auth-motion-bg" aria-hidden="true">
-        <div className="auth-grid" />
-        <div className="auth-orbit auth-orbit-one" />
-        <div className="auth-orbit auth-orbit-two" />
-        <div className="auth-flow-line auth-flow-line-one"><span /></div>
-        <div className="auth-flow-line auth-flow-line-two"><span /></div>
-      </div>
-
-      <Link href="/" className="auth-back"><ArrowLeft size={15} /> Back to home</Link>
-
-      <div className="auth-layout">
-        <section className="auth-story">
-          <div className="auth-story-badge"><span className="live-dot" /> Live procurement intelligence</div>
-          <h1>From public portal<br /><span>to the right opportunity.</span></h1>
-          <p>RRP Groups continuously collects, classifies, and ranks tenders across India&apos;s government procurement network.</p>
-          <div className="auth-flow-preview" aria-label="Platform workflow">
-            <div className="auth-flow-node"><Radar size={18} /><span>22 portals</span></div>
-            <div className="auth-flow-arrow"><span /></div>
-            <div className="auth-flow-node"><Database size={18} /><span>PostgreSQL</span></div>
-            <div className="auth-flow-arrow"><span /></div>
-            <div className="auth-flow-node"><Search size={18} /><span>Smart search</span></div>
-          </div>
-        </section>
-
-        <section className="card auth-card auth-card-premium">
-          <div className="auth-brand">
-            <div className="brand-mark"><ShieldCheck size={18} /></div>
-            <div><strong>RRP Groups</strong><span>Tender Intelligence</span></div>
-          </div>
-          <div className="auth-heading">
-            <span>{eyebrow}</span>
-            <h2>{title}</h2>
-            <p>{subtitle}</p>
-          </div>
+    <div className="auth-page">
+      <section className="auth-story">
+        <Link href="/" className="auth-back"><ArrowLeft size={16} /> Back to home</Link>
+        <div>
+          <h1>Every government tender, in one search.</h1>
+          <p>RRP Groups gathers open tenders from procurement portals across India and puts the ones you can bid for first.</p>
+          <ul>
+            <li><Radar size={20} /> 23 central and state portals</li>
+            <li><Search size={20} /> Search by product, state, value and deadline</li>
+            <li><BellRing size={20} /> Email when a matching tender appears</li>
+          </ul>
+        </div>
+        <div className="auth-brand">
+          <div className="brand-mark"><ShieldCheck size={20} /></div>
+          <div className="brand-text"><strong>RRP Groups</strong><span>Tender Intelligence</span></div>
+        </div>
+      </section>
+      <section className="auth-panel">
+        <div className="auth-card">
+          <h2>{title}</h2>
+          <p>{subtitle}</p>
           {children}
-        </section>
-      </div>
+        </div>
+      </section>
     </div>
   );
 }

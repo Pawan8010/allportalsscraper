@@ -12,27 +12,59 @@ function maxMatchesPerKeyword(): number {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+const inIndia = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function describeDeadline(closingDate: Date | null): string {
+  if (!closingDate) return "not stated by the portal";
+  const days = Math.floor((new Date(closingDate).getTime() - Date.now()) / DAY_MS);
+  return `${inIndia.format(new Date(closingDate))} IST (${days < 1 ? "closes within 24 hours" : `${days} day${days === 1 ? "" : "s"} left`})`;
+}
+
+function rupees(value: unknown): string | null {
+  return value == null ? null : `₹${Number(value).toLocaleString("en-IN")}`;
 }
 
 function buildEmail(rows: SearchResultRow[]): { subject: string; html: string; text: string } {
   const subject = `${rows.length} new tender${rows.length === 1 ? "" : "s"} matching your alerts`;
-  const lines = rows.map(
-    (r) =>
-      `- [${r.portalName}] ${r.title} (closes ${r.closingDate ? new Date(r.closingDate).toLocaleDateString() : "unknown"}) — ${r.tenderURL}`
-  );
-  const text = `New tenders matching your saved keywords:\n\n${lines.join("\n")}`;
-  const htmlItems = rows
+  const items = rows.map((r) => ({
+    title: r.title.length > 300 ? `${r.title.slice(0, 300)}…` : r.title,
+    url: r.tenderURL,
+    summary: r.aiSummary,
+    facts: [
+      ["Deadline", describeDeadline(r.closingDate)],
+      ["Tender ID", r.tenderId],
+      ["Portal", r.portalName],
+      ["Organisation", [r.organisation, r.department].filter(Boolean).join(" – ")],
+      ["Location", [r.location, r.state].filter(Boolean).join(", ")],
+      ["Estimated value", rupees(r.estimatedValue)],
+      ["EMD", rupees(r.emdAmount)],
+    ].filter((fact): fact is [string, string] => Boolean(fact[1])),
+  }));
+  const text = `New tenders matching your saved keywords:\n\n${items
+    .map((item) => [item.title, ...item.facts.map(([label, value]) => `  ${label}: ${value}`), item.summary && `  Summary: ${item.summary}`, `  ${item.url}`].filter(Boolean).join("\n"))
+    .join("\n\n")}`;
+  const html = `<p>New tenders matching your saved keywords:</p>${items
     .map(
-      (r) =>
-        `<li><strong>[${escapeHtml(r.portalName)}]</strong> ${escapeHtml(r.title)}<br/>` +
-        `Closes: ${r.closingDate ? new Date(r.closingDate).toLocaleDateString() : "unknown"} — ` +
-        `<a href="${escapeHtml(r.tenderURL)}">View tender</a></li>`
+      (item) =>
+        `<div style="border:1px solid #ddd;border-radius:6px;padding:12px;margin:0 0 12px"><strong>${escapeHtml(item.title)}</strong>` +
+        `<table style="margin:8px 0;font-size:14px">${item.facts
+          .map(([label, value]) => `<tr><td style="color:#666;padding-right:12px;vertical-align:top">${label}</td><td>${escapeHtml(value)}</td></tr>`)
+          .join("")}</table>` +
+        (item.summary ? `<p style="font-size:14px">${escapeHtml(item.summary)}</p>` : "") +
+        `<a href="${escapeHtml(item.url)}">Open on the portal</a></div>`
     )
-    .join("");
-  const html = `<p>New tenders matching your saved keywords:</p><ul>${htmlItems}</ul>`;
+    .join("")}`;
   return { subject, html, text };
 }
+
+const byDeadline = (a: SearchResultRow, b: SearchResultRow) =>
+  (a.closingDate ? new Date(a.closingDate).getTime() : Infinity) - (b.closingDate ? new Date(b.closingDate).getTime() : Infinity) || 0;
+
+let cycleInProgress: Promise<{ usersNotified: number; tendersSent: number }> | null = null;
 
 /**
  * Finds new tenders matching each active subscription's keywords and emails
@@ -42,7 +74,16 @@ function buildEmail(rows: SearchResultRow[]): { subject: string; html: string; t
  * AlertSentLog's unique constraint is what actually prevents a tender from
  * ever being emailed to the same user twice.
  */
-export async function runAlertCycle(): Promise<{ usersNotified: number; tendersSent: number }> {
+export function runAlertCycle(): Promise<{ usersNotified: number; tendersSent: number }> {
+  // Hourly, daily and manual scrapes can finish together. Overlapping cycles
+  // would both read the log before either wrote it, and email twice.
+  cycleInProgress ??= sendPendingAlerts().finally(() => {
+    cycleInProgress = null;
+  });
+  return cycleInProgress;
+}
+
+async function sendPendingAlerts(): Promise<{ usersNotified: number; tendersSent: number }> {
   const subscriptions = await prisma.alertSubscription.findMany({
     where: { active: true, keywords: { isEmpty: false } },
     include: { user: { select: { id: true, email: true } } },
@@ -65,7 +106,7 @@ export async function runAlertCycle(): Promise<{ usersNotified: number; tendersS
         select: { portal: true, tenderId: true },
       });
       const sentKeys = new Set(alreadySent.map((s) => `${s.portal}:${s.tenderId}`));
-      const toSend = [...matched.entries()].filter(([key]) => !sentKeys.has(key)).map(([, row]) => row);
+      const toSend = [...matched.entries()].filter(([key]) => !sentKeys.has(key)).map(([, row]) => row).sort(byDeadline);
       if (toSend.length === 0) continue;
 
       const { subject, html, text } = buildEmail(toSend);

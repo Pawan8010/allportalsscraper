@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { istDate } from "../../utils/dateParser";
 import { PortalTender } from "../portal.types";
 
 /**
@@ -46,7 +47,7 @@ export function parseSlashDate(raw: string | null | undefined): Date | null {
   const day = parseInt(dayStr, 10);
   const month = parseInt(monthStr, 10) - 1;
   const year = parseInt(yearStr, 10);
-  const date = new Date(Date.UTC(year, month, day, hour, minute));
+  const date = istDate(year, month, day, hour, minute);
   return isNaN(date.getTime()) ? null : date;
 }
 
@@ -69,9 +70,9 @@ export function parseSplitClosingDate(
   if (monthIndex === undefined || isNaN(dayNum)) return null;
   const { hour, minute } = parseTimeOfDay(time);
   const year = now.getUTCFullYear();
-  let candidate = new Date(Date.UTC(year, monthIndex, dayNum, hour, minute));
+  let candidate = istDate(year, monthIndex, dayNum, hour, minute);
   if (candidate.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
-    candidate = new Date(Date.UTC(year + 1, monthIndex, dayNum, hour, minute));
+    candidate = istDate(year + 1, monthIndex, dayNum, hour, minute);
   }
   return isNaN(candidate.getTime()) ? null : candidate;
 }

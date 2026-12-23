@@ -39,11 +39,11 @@ interface Props {
 }
 
 const TITLES: Record<View, string> = {
-  search: "Tender Search",
-  portals: "Portal Status",
-  activity: "Scrape Activity",
-  alerts: "Email Alerts",
-  sessions: "Admin Workspace",
+  search: "Find tenders",
+  portals: "Portals",
+  activity: "Activity",
+  alerts: "Email alerts",
+  sessions: "Admin",
 };
 
 function fmt(n: number) {
@@ -84,7 +84,7 @@ export default function AppShell({
       <aside className={`sidebar ${mobileOpen ? "open" : ""}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">
-            <ShieldCheck size={18} />
+            <ShieldCheck size={20} />
           </div>
           <div className="brand-text">
             <strong>RRP Groups</strong>
@@ -113,21 +113,21 @@ export default function AppShell({
         </nav>
 
         <div className="sidebar-section">
-          <div className="sidebar-heading">Global actions</div>
+          <div className="sidebar-heading">Update tenders</div>
           <button className="btn secondary full" disabled={scrapingBatch} onClick={() => onScrapeAll("new")}>
             {scrapingBatch ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
-            Scrape New
+            Get new tenders
           </button>
           <button className="btn full" disabled={scrapingBatch} onClick={() => onScrapeAll("all")}>
             {scrapingBatch ? <Loader2 size={15} className="spin" /> : <Layers size={15} />}
-            Full Sweep
+            Full update
           </button>
         </div>
 
         <div className="sidebar-footer">
           <div className={`run-indicator ${activeRuns > 0 ? "active" : ""}`}>
             <span className="live-dot" />
-            {activeRuns > 0 ? `${activeRuns} portal${activeRuns === 1 ? "" : "s"} scraping` : "Idle"}
+            {activeRuns > 0 ? `${activeRuns} portal${activeRuns === 1 ? "" : "s"} updating` : "Up to date"}
           </div>
           {user && (
             <div className="user-menu">
@@ -155,8 +155,8 @@ export default function AppShell({
           </div>
           <div className="topbar-meta">
             {lastUpdated && (
-              <span title={lastUpdated.toLocaleString()}>
-                Updated {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              <span title={lastUpdated.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>
+                Updated {lastUpdated.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}
               </span>
             )}
           </div>

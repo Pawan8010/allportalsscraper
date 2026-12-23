@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { istDate } from "../../utils/dateParser";
 import { PortalTender } from "../portal.types";
 
 /**
@@ -51,12 +52,32 @@ export function parseGujaratReportDate(raw: string | null | undefined): Date | n
   const year = parseInt(yearStr, 10);
   const hour = parseInt(hourStr, 10);
   const minute = parseInt(minStr, 10);
-  const date = new Date(Date.UTC(year, month, day, hour, minute));
+  const date = istDate(year, month, day, hour, minute);
   return isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Days whose closing report should be read: every listed day from today on,
+ * plus every day up to `daysAhead`, since the calendar only shows the current
+ * month and most tenders close two to six weeks after publication.
+ * Dates are YYYY-MM-DD in India.
+ */
+export function reportDates(calendar: Record<string, number>, now: Date, daysAhead: number): string[] {
+  const day = (offset: number) => new Date(now.getTime() + 5.5 * 60 * 60 * 1000 + offset * 86_400_000).toISOString().slice(0, 10);
+  const today = day(0);
+  const monthEnd = `${today.slice(0, 7)}-31`;
+  const dates = new Set(Object.keys(calendar).filter((date) => date >= today));
+  for (let offset = 0; offset <= daysAhead; offset += 1) {
+    const date = day(offset);
+    // Inside the current month the calendar already says which days have tenders.
+    if (date > monthEnd || Object.keys(calendar).length === 0) dates.add(date);
+  }
+  return [...dates].sort();
 }
 
 function splitOrgChain(raw: string): { organisation?: string; department?: string } {
   const parts = raw
+    .replace(/-\s*(WORKS|GOODS|SERVICES|CONSULTANCY)\s*$/i, "")
     .split("-")
     .map((p) => p.trim())
     .filter(Boolean);
@@ -65,10 +86,28 @@ function splitOrgChain(raw: string): { organisation?: string; department?: strin
   return { organisation: parts[0], department: parts.slice(1).join(" - ") };
 }
 
-export function parseClosingReport(html: string, portalKey: string): PortalTender[] {
+/** A report row, with the portal's own number for the tender. */
+export type GujaratRow = PortalTender & { internalId: string };
+
+/**
+ * Drops repeated rows (a tender with several lots is listed once per lot).
+ * The key is the portal's own Tender ID: offices reuse notice numbers such as
+ * "04/2026-27" or "Second Attempt", so keying on those merged different
+ * tenders, and suffixing them only on a clash gave one tender a different key
+ * from run to run.
+ */
+export function toUniqueTenders(rows: GujaratRow[]): PortalTender[] {
+  const byInternalId = new Map(rows.map((row) => [row.internalId, row]));
+  return [...byInternalId.values()].map(({ internalId, ...tender }) => ({
+    ...tender,
+    tenderId: /^\d+$/.test(internalId) ? internalId : tender.tenderId,
+    description: tender.title !== internalId ? `Notice No. ${tender.title} | Tender ID ${internalId}` : undefined,
+  }));
+}
+
+export function parseClosingReport(html: string, portalKey: string): GujaratRow[] {
   const $ = cheerio.load(html);
-  const results: PortalTender[] = [];
-  const seen = new Set<string>();
+  const results: GujaratRow[] = [];
   let currentChain: { organisation?: string; department?: string } = {};
 
   $("table#mytable tbody tr").each((_, tr) => {
@@ -80,24 +119,27 @@ export function parseClosingReport(html: string, portalKey: string): PortalTende
       return;
     }
 
-    // Data row: Sr.No / Tender ID / IFB-Notice-Number / Closing date+time
+    // Data row: Sr.No / Tender ID / IFB-Notice-Number / [Tender type] /
+    // Closing date+time. The type column was added in Dec 2026, so the
+    // closing date is read from the last cell rather than a fixed position.
     if (cells.length < 4) return;
     const internalId = $(cells[1]).text().trim();
-    const referenceNo = $(cells[2]).text().trim();
-    const closingDate = parseGujaratReportDate($(cells[3]).text());
+    const referenceNo = $(cells[2]).text().replace(/\s+/g, " ").trim();
+    const closingDate = parseGujaratReportDate($(cells[cells.length - 1]).text());
+    const tenderType = cells.length >= 5 ? $(cells[3]).text().trim() : "";
 
     const tenderId = referenceNo || internalId;
-    if (!tenderId || seen.has(tenderId)) return;
-    seen.add(tenderId);
+    if (!tenderId) return;
 
     results.push({
+      internalId: internalId || tenderId,
       portal: portalKey,
       tenderId,
       title: referenceNo || `Tender ${internalId}`,
       organisation: currentChain.organisation,
       department: currentChain.department,
       state: "Gujarat",
-      category: "Government eProcurement",
+      category: tenderType ? tenderType.charAt(0) + tenderType.slice(1).toLowerCase() : "Government eProcurement",
       closingDate: closingDate?.toISOString(),
       tenderURL: "https://tender.nprocure.com/",
       status: "active",

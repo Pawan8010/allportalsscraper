@@ -20,16 +20,18 @@ jest.mock("../../src/services/prisma", () => ({
       findUnique: jest.fn(async ({ where }: any) => scrapeRuns[where.id] ?? null),
     },
     tender: {
-      findUnique: jest.fn(async () => null),
-      upsert: jest.fn(async () => ({})),
+      findMany: jest.fn(async () => []),
+      createMany: jest.fn(async ({ data }: any) => ({ count: data.length })),
       update: jest.fn(async () => ({})),
+      updateMany: jest.fn(async () => ({ count: 0 })),
       deleteMany: jest.fn(async () => ({ count: 0 })),
     },
     expiredTender: {
-      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
     },
   },
   disconnectPrisma: jest.fn(),
+  withDbRetry: (operation: () => Promise<unknown>) => operation(),
 }));
 
 function makeFakeAdapter(key: string, opts: { fails?: boolean; unavailable?: boolean } = {}): PortalAdapter {
@@ -159,8 +161,8 @@ describe("portalScrapeService failure isolation", () => {
 describe("upsertTenders — closed-tender resurrection guard", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (prisma.tender.findUnique as jest.Mock).mockResolvedValue(null);
-    (prisma.expiredTender.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.tender.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.expiredTender.findMany as jest.Mock).mockResolvedValue([]);
   });
 
   it("never inserts a brand-new tender whose own closingDate is already in the past", async () => {
@@ -180,7 +182,7 @@ describe("upsertTenders — closed-tender resurrection guard", () => {
     );
 
     expect(counts).toEqual({ inserted: 0, updated: 0, skipped: 1, failed: 0 });
-    expect(prisma.tender.upsert).not.toHaveBeenCalled();
+    expect(prisma.tender.createMany).not.toHaveBeenCalled();
   });
 
   it("still inserts a brand-new tender whose closingDate is in the future", async () => {
@@ -200,7 +202,35 @@ describe("upsertTenders — closed-tender resurrection guard", () => {
     );
 
     expect(counts).toEqual({ inserted: 1, updated: 0, skipped: 0, failed: 0 });
-    expect(prisma.tender.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.tender.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not erase fetched details, and refetches them, when the listing changes", async () => {
+    (prisma.tender.findMany as jest.Mock).mockResolvedValueOnce([{ id: "row-1", portal: "punjab", tenderId: "t-1", contentHash: "old" }]);
+    const counts = await upsertTenders(
+      [{ portal: "punjab", tenderId: "t-1", title: "Extended", tenderURL: "https://example.invalid/5", closingDate: new Date(Date.now() + 86_400_000).toISOString() }],
+      "Punjab",
+      "run-1"
+    );
+    expect(counts).toEqual({ inserted: 0, updated: 1, skipped: 0, failed: 0 });
+    const { data } = (prisma.tender.update as jest.Mock).mock.calls[0][0];
+    expect(data).toMatchObject({ title: "Extended", detailFetchedAt: null });
+    expect(data).not.toHaveProperty("emdAmount");
+    expect(data).not.toHaveProperty("estimatedValue");
+  });
+
+  it("persists adapter batches once, not again from the returned list", async () => {
+    const tender: PortalTender = { portal: "batch", tenderId: "b-1", title: "Batched", tenderURL: "https://example.invalid/6" };
+    const adapter = makeFakeAdapter("batch");
+    adapter.scrapeAll = async (options) => {
+      await options.onBatch?.([tender]);
+      return [tender];
+    };
+    (getPortalEntry as jest.Mock).mockReturnValue({ key: "batch", name: "Batch", enabled: true, adapter });
+    const result = await scrapePortal("batch", "full");
+    expect(result.status).toBe("success");
+    expect(prisma.tender.createMany).toHaveBeenCalledTimes(1);
+    expect(scrapeRuns[result.runId]).toMatchObject({ inserted: 1, tendersFound: 1 });
   });
 
   it("still inserts a brand-new tender with no known closingDate at all", async () => {
@@ -211,11 +241,11 @@ describe("upsertTenders — closed-tender resurrection guard", () => {
     );
 
     expect(counts).toEqual({ inserted: 1, updated: 0, skipped: 0, failed: 0 });
-    expect(prisma.tender.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.tender.createMany).toHaveBeenCalledTimes(1);
   });
 
   it("never reinserts a tender recorded in the permanent expiry tombstone table", async () => {
-    (prisma.expiredTender.findUnique as jest.Mock).mockResolvedValueOnce({ id: "expired-1" });
+    (prisma.expiredTender.findMany as jest.Mock).mockResolvedValueOnce([{ portal: "gem", tenderId: "deleted-closed-1" }]);
 
     const counts = await upsertTenders(
       [{ portal: "gem", tenderId: "deleted-closed-1", title: "Previously deleted", tenderURL: "https://example.invalid/4" }],
@@ -224,6 +254,6 @@ describe("upsertTenders — closed-tender resurrection guard", () => {
     );
 
     expect(counts).toEqual({ inserted: 0, updated: 0, skipped: 1, failed: 0 });
-    expect(prisma.tender.upsert).not.toHaveBeenCalled();
+    expect(prisma.tender.createMany).not.toHaveBeenCalled();
   });
 });

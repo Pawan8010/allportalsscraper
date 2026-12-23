@@ -8,34 +8,21 @@ interface Props {
 
 export default function PortalFilter({ portals, selected, onChange }: Props) {
   function toggle(key: string) {
-    if (selected.includes(key)) onChange(selected.filter((k) => k !== key));
-    else onChange([...selected, key]);
+    onChange(selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key]);
   }
 
   return (
-    <div>
-      <div className="section-title">Portals</div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        <button
-          className={`chip ${selected.length === 0 ? "active" : ""}`}
-          onClick={() => onChange([])}
-          type="button"
-        >
-          All portals
-        </button>
+    <fieldset>
+      <legend>Portals{selected.length > 0 && ` (${selected.length} chosen)`}</legend>
+      <div className="portal-options">
         {portals.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            className={`chip ${selected.includes(p.key) ? "active" : ""}`}
-            onClick={() => toggle(p.key)}
-            title={p.enabled ? p.name : `${p.name} (disabled)`}
-          >
-            {p.name}
-            {!p.enabled && <span style={{ opacity: 0.6 }}>&nbsp;(off)</span>}
-          </button>
+          <label className="option" key={p.key}>
+            <input type="checkbox" checked={selected.includes(p.key)} onChange={() => toggle(p.key)} />
+            {p.name.replace(/\s*(eProcurement|e-Procurement)( Portal)?/i, "")}
+            <small>{p.tenderCount.toLocaleString("en-IN")}</small>
+          </label>
         ))}
       </div>
-    </div>
+    </fieldset>
   );
 }

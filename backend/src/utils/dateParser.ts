@@ -1,4 +1,15 @@
 /**
+ * Every portal prints Indian Standard Time with no zone marker. Treating those
+ * wall-clock values as UTC would store each deadline 5h30m late, which keeps
+ * closed tenders in search results and prints wrong times in alert emails.
+ */
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+export function istDate(year: number, monthIndex: number, day: number, hour = 0, minute = 0, second = 0): Date {
+  return new Date(Date.UTC(year, monthIndex, day, hour, minute, second) - IST_OFFSET_MS);
+}
+
+/**
  * Date parsing for the formats actually observed on NIC GePNIC portals
  * (verified live on eprocure.gov.in and defproc.gov.in, 25 Jul 2026):
  *   "21-Jan-2026 03:00 PM"
@@ -33,7 +44,7 @@ export function parseGepnicDate(raw: string | null | undefined): Date | null {
     }
     const day = parseInt(dayStr, 10);
     const year = parseInt(yearStr, 10);
-    const date = new Date(Date.UTC(year, month, day, hour, minute));
+    const date = istDate(year, month, day, hour, minute);
     return isNaN(date.getTime()) ? null : date;
   }
 
@@ -64,7 +75,7 @@ export function parseGemDate(raw: string | null | undefined): Date | null {
   const isPM = ampm.toUpperCase() === "PM";
   if (isPM && hour !== 12) hour += 12;
   if (!isPM && hour === 12) hour = 0;
-  const date = new Date(Date.UTC(year, month, day, hour, minute));
+  const date = istDate(year, month, day, hour, minute);
   return isNaN(date.getTime()) ? null : date;
 }
 
@@ -84,7 +95,7 @@ export function parseSlash24hDate(raw: string | null | undefined): Date | null {
   const year = parseInt(yearStr, 10);
   const hour = hourStr ? parseInt(hourStr, 10) : 0;
   const minute = minStr ? parseInt(minStr, 10) : 0;
-  const date = new Date(Date.UTC(year, month, day, hour, minute));
+  const date = istDate(year, month, day, hour, minute);
   return isNaN(date.getTime()) ? null : date;
 }
 

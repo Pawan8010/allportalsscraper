@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { istDate } from "../../utils/dateParser";
 import { PortalTender } from "../portal.types";
 
 /**
@@ -136,6 +137,6 @@ function parseGepnicOrgDate(raw: string): string | undefined {
     if (isPM && hour !== 12) hour += 12;
     if (!isPM && hour === 12) hour = 0;
   }
-  const date = new Date(Date.UTC(parseInt(yearStr, 10), month, parseInt(dayStr, 10), hour, minute));
+  const date = istDate(parseInt(yearStr, 10), month, parseInt(dayStr, 10), hour, minute);
   return isNaN(date.getTime()) ? undefined : date.toISOString();
 }

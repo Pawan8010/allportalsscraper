@@ -82,13 +82,24 @@ export interface StatsResponse {
   totalReported: number;
   gemListedTotal: number;
   newToday: number;
-  keywordMatches: number;
+  relevantOpen: number;
   portalsReportingCount: number;
   portalCounts: Record<string, number>;
   reportedTotals: { portal: string; statedTotal: number | null }[];
   portalsEnabled: number;
   portalsTotal: number;
-  closingSoon: number;
+  relevantClosingSoon: number;
+  /** The local AI (Ollama) behind summaries and meaning-based search. */
+  ai?: {
+    enabled: boolean;
+    available: boolean;
+    model: string;
+    embedModel: string;
+    missingModels: string[];
+    indexed: number;
+    embeddingsPending: number;
+    summarised: number;
+  };
   lastScrapeAt: string | null;
   generatedAt: string;
 }
@@ -185,6 +196,7 @@ export interface TenderRow {
   title: string;
   organisation: string | null;
   department: string | null;
+  location: string | null;
   state: string | null;
   category: string | null;
   status: string | null;
@@ -192,6 +204,31 @@ export interface TenderRow {
   publishedDate: string | null;
   closingDate: string | null;
   tenderURL: string;
+  documentURL: string | null;
+  estimatedValue: string | number | null;
+  emdAmount: string | number | null;
+  aiSummary: string | null;
+  aiCategory: string | null;
+  aiKeywords: string[];
+  eligibilityCriteria: string | null;
+  technicalSpecifications: string | null;
+  requiredDocuments: string[];
+  /** Files listed by the portal; some portals require a CAPTCHA to download them. */
+  documents: { name: string; description?: string; size?: string }[] | null;
+  /** Files already saved on this server. */
+  documentPaths: string[];
+  /** How the tender matched a search: keyword, ai, meaning, partial, some-words, fuzzy, reference. */
+  matchType?: string | null;
+}
+
+export type SearchSort = "relevance" | "closing" | "newest" | "value";
+
+export function tenderDocumentUrl(tenderId: string, index: number) {
+  return `${API_BASE}/api/tenders/${encodeURIComponent(tenderId)}/documents/${index}`;
+}
+
+export function enrichTender(id: string) {
+  return apiFetch<{ summarised: boolean; documentSaved: boolean; tender: TenderRow }>(`/api/tenders/${encodeURIComponent(id)}/enrich`, { method: "POST" });
 }
 
 export interface SearchResponse {
@@ -200,6 +237,12 @@ export interface SearchResponse {
   totalMatching: number;
   source: string;
   searchedAt: string;
+  semanticApplied: boolean;
+  /** "exact" unless no tender matched every word and closer-than-nothing matches are shown. */
+  matchQuality?: "exact" | "partial" | "some-words" | "fuzzy";
+  /** Other terms the local AI searched for; "pending" while it is still working on them. */
+  aiExpansion?: { status: "pending" | "ready" | "failed"; terms: string[] } | null;
+  appliedFilters: { state?: string; minValue?: number; maxValue?: number; closingBefore?: string };
 }
 
 export function searchTenders(
@@ -215,6 +258,9 @@ export function searchTenders(
     maxValue?: number;
     page?: number;
     limit?: number;
+    semantic?: boolean;
+    sort?: SearchSort;
+    toDate?: string;
   },
   signal?: AbortSignal
 ) {
@@ -228,6 +274,9 @@ export function searchTenders(
   if (params.department) qs.set("department", params.department);
   if (params.minValue !== undefined) qs.set("minValue", String(params.minValue));
   if (params.maxValue !== undefined) qs.set("maxValue", String(params.maxValue));
+  if (params.semantic !== undefined) qs.set("semantic", String(params.semantic));
+  if (params.sort) qs.set("sort", params.sort);
+  if (params.toDate) qs.set("toDate", params.toDate);
   qs.set("page", String(params.page ?? 1));
   qs.set("limit", String(params.limit ?? PAGE_SIZE));
   return apiFetch<SearchResponse>(`/api/tenders/search?${qs.toString()}`, { signal });

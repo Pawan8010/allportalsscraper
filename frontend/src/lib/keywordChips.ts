@@ -13,7 +13,6 @@ export const KEYWORD_CHIPS = [
   "Electro Optical Surveillance System (EOSS)", "Battlefield Surveillance Radar",
   "Battlefield Surveillance Radar + EO", "Border Surveillance System", "Pan Tilt Zoom Camera",
   "PTZ with EO payload", "Pan Tilt Zoom Camera (PTZ with EO payload)", "Long Range PTZ Camera",
-  "Longe range PTZ Camera", "PTZ Camera", "Optical Camera", "Night Vision Camera", "Reflex Sight",
+  "PTZ Camera", "Optical Camera", "Night Vision Camera", "Reflex Sight",
   "Red Dot Sight", "Holographic Sight", "LWIR", "MWIR", "LWIR / MWIR", "Target Acquisition System",
-  "Night vision Camera",
 ];

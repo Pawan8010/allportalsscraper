@@ -7,6 +7,7 @@
     "dev": "cross-env NODE_OPTIONS=--use-system-ca ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "cross-env NODE_OPTIONS=--use-system-ca node dist/index.js",
+    "check:portals": "cross-env NODE_OPTIONS=--use-system-ca LOG_LEVEL=error ts-node-dev --quiet --transpile-only scripts/check-portals.ts",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "jest --runInBand",
     "prisma:generate": "prisma generate",
@@ -30,6 +31,7 @@
     "pino": "^9.4.0",
     "pino-http": "^10.3.0",
     "playwright": "^1.62.0",
+    "unpdf": "^3.1.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {

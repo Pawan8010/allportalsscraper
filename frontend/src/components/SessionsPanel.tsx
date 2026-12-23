@@ -100,7 +100,7 @@ function UsersCard() {
                 <td>{user.loginMethods.join(" + ") || "—"}</td>
                 <td>{user.sessionCount}</td>
                 <td>{user.alertsActive ? `${user.alertKeywords.length} keywords` : "off"}</td>
-                <td title={new Date(user.createdAt).toLocaleString()}>{relativeTime(user.createdAt)}</td>
+                <td title={new Date(user.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{relativeTime(user.createdAt)}</td>
               </tr>
             ))}</tbody>
           </table>
@@ -157,8 +157,8 @@ function SessionsCard() {
               <td><span className={`badge ${session.role === "admin" ? "warning" : "muted"}`}>{session.role}</span></td>
               <td>{session.ipAddress ?? "—"}</td>
               <td>{session.active ? <span className="badge success"><CheckCircle2 size={12} />active</span> : <span className="badge muted"><MinusCircle size={12} />ended</span>}</td>
-              <td title={new Date(session.lastActiveAt).toLocaleString()}>{relativeTime(session.lastActiveAt)}</td>
-              <td title={new Date(session.createdAt).toLocaleString()}>{relativeTime(session.createdAt)}</td>
+              <td title={new Date(session.lastActiveAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{relativeTime(session.lastActiveAt)}</td>
+              <td title={new Date(session.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{relativeTime(session.createdAt)}</td>
               <td><button className="btn small secondary" disabled={!session.active} onClick={() => void revoke(session)}><Power size={12} />Revoke</button></td>
             </tr>
           ))}</tbody>
@@ -199,7 +199,7 @@ function BackupsCard() {
       {loading ? <div className="loading-state">Loading backups…</div> : backups.length === 0 ? <div className="empty-state">No backups yet.</div> : (
         <div className="table-wrap"><table className="run-table">
           <thead><tr><th>Created</th><th>Size</th></tr></thead>
-          <tbody>{backups.map((backup) => <tr key={backup.name}><td title={new Date(backup.createdAt).toLocaleString()}>{relativeTime(backup.createdAt)}</td><td>{fmtBytes(backup.sizeBytes)}</td></tr>)}</tbody>
+          <tbody>{backups.map((backup) => <tr key={backup.name}><td title={new Date(backup.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}>{relativeTime(backup.createdAt)}</td><td>{fmtBytes(backup.sizeBytes)}</td></tr>)}</tbody>
         </table></div>
       )}
     </div>

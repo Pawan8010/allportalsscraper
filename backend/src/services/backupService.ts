@@ -12,7 +12,11 @@ const BATCH_SIZE = 5000;
 // model addition is a deliberate one-line choice, not something silently
 // swept in or left out.
 const MODELS: { name: string; findMany: (args: { skip: number; take: number }) => Promise<unknown[]> }[] = [
-  { name: "Tender", findMany: (a) => prisma.tender.findMany({ ...a, orderBy: { id: "asc" } }) },
+  {
+    name: "Tender",
+    // Embeddings are left out: they are large, and rebuilt automatically.
+    findMany: async (a) => (await prisma.tender.findMany({ ...a, orderBy: { id: "asc" } })).map(({ embedding: _embedding, ...tender }) => tender),
+  },
   { name: "ScrapeRun", findMany: (a) => prisma.scrapeRun.findMany({ ...a, orderBy: { id: "asc" } }) },
   { name: "User", findMany: (a) => prisma.user.findMany({ ...a, orderBy: { id: "asc" } }) },
   { name: "Session", findMany: (a) => prisma.session.findMany({ ...a, orderBy: { id: "asc" } }) },

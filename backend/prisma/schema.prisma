@@ -29,6 +29,16 @@ model Tender {
   state        String?
   category     String?
   description  String?
+  eligibilityCriteria    String?
+  technicalSpecifications String?
+  requiredDocuments      String[] @default([])
+  aiSummary              String?
+  aiKeywords             String[] @default([])
+  aiCategory             String?
+  aiEnrichedAt           DateTime?
+  aiAttempts             Int      @default(0)
+  // int8-quantised sentence embedding, searched in memory (semanticIndex.ts).
+  embedding              Bytes?
   // Heuristic relevance tag ("relevant" | "irrelevant" | "unclassified"),
   // computed at scrape time by classifyRelevance() -- see relevance.ts.
   relevance    String?
@@ -47,6 +57,13 @@ model Tender {
   // Links
   tenderURL   String
   documentURL String?
+  documentPaths String[] @default([])
+  // Files the portal lists for this tender: [{ name, description, sizeKb }]
+  documents   Json?
+  // The portal's own opaque id, needed to fetch the detail record.
+  sourceRef       String?
+  detailFetchedAt DateTime?
+  detailAttempts  Int       @default(0)
   sourceUrl   String // canonical listing/detail URL this record was scraped from
 
   // Scrape bookkeeping
@@ -66,6 +83,7 @@ model Tender {
   @@index([department])
   @@index([state])
   @@index([category])
+  @@index([aiCategory])
   @@index([relevance])
   @@index([publishedDate])
   @@index([closingDate])

@@ -1,3 +1,4 @@
+import { istDate } from "../../src/utils/dateParser";
 import fs from "fs";
 import path from "path";
 import { mapKpppTenderList, mapKpppTender, parseKpppDate } from "../../src/portals/adapters/kpppParser";
@@ -24,7 +25,7 @@ describe("kpppParser.mapKpppTenderList", () => {
     expect(first.title).toContain("De silting Vehicle");
     expect(first.department).toBe("Directorate of Municipal Administration");
     expect(first.category).toBe("Goods");
-    expect(first.closingDate).toBe(new Date(Date.UTC(2026, 7, 5, 16, 0, 0)).toISOString());
+    expect(first.closingDate).toBe(istDate(2026, 7, 5, 16, 0, 0).toISOString());
   });
 
   it("returns an empty array for a non-array response instead of throwing", () => {
@@ -46,7 +47,7 @@ describe("kpppParser.mapKpppTenderList", () => {
 describe("kpppParser.parseKpppDate", () => {
   it("parses a 24-hour DD-MM-YYYY HH:MM:SS string", () => {
     const date = parseKpppDate("27-07-2026 18:28:18");
-    expect(date?.toISOString()).toBe(new Date(Date.UTC(2026, 6, 27, 18, 28, 18)).toISOString());
+    expect(date?.toISOString()).toBe(istDate(2026, 6, 27, 18, 28, 18).toISOString());
   });
 
   it("returns null for garbage input instead of throwing", () => {
