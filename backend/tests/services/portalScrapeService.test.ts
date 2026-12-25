@@ -158,6 +158,16 @@ describe("portalScrapeService failure isolation", () => {
   });
 });
 
+describe("scrapePortal lock", () => {
+  it("releases the portal when the scrape-run record cannot be created", async () => {
+    (getPortalEntry as jest.Mock).mockReturnValue({ key: "retryable", name: "Retryable", enabled: true, adapter: makeFakeAdapter("retryable") });
+    (prisma.scrapeRun.create as jest.Mock).mockRejectedValueOnce(new Error("database unavailable"));
+
+    expect((await scrapePortal("retryable", "full")).status).toBe("failed");
+    expect((await scrapePortal("retryable", "full")).status).toBe("success");
+  });
+});
+
 describe("upsertTenders — closed-tender resurrection guard", () => {
   beforeEach(() => {
     jest.clearAllMocks();

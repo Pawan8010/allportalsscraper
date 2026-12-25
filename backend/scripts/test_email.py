@@ -1,19 +1,26 @@
+import os
 import smtplib
 from email.message import EmailMessage
 
-# Your Gmail address
-sender_email = "bhandaresandesh26@gmail.com"
-
-# Gmail App Password (NOT your normal Gmail password)
-app_password = "llor tlgk nbbx kich"
-
-# Recipients
+sender_email = os.environ.get("SMTP_USER", "").strip()
+app_password = "".join(os.environ.get("SMTP_APP_PASSWORD", "").split())
 recipients = [
-    "sandeshbhandare226@gmail.com",
-    "2317053@ritindia.edu",
-    "2317056@ritindia.edu",
-    "aitenderrit@gmail.com"
+    email.strip()
+    for email in os.environ.get("ALERT_RECIPIENTS", "").split(",")
+    if email.strip()
 ]
+
+missing = [
+    name
+    for name, value in (
+        ("SMTP_USER", sender_email),
+        ("SMTP_APP_PASSWORD", app_password),
+        ("ALERT_RECIPIENTS", recipients),
+    )
+    if not value
+]
+if missing:
+    raise SystemExit(f"Set the following environment variables before sending: {', '.join(missing)}")
 
 # Create email
 msg = EmailMessage()
@@ -34,7 +41,9 @@ RRPS4E Innovation.
 """)
 
 # Send email
-with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+smtp_port = int(os.environ.get("SMTP_PORT", "465"))
+with smtplib.SMTP_SSL(smtp_host, smtp_port) as server:
     server.login(sender_email, app_password)
 
     server.send_message(

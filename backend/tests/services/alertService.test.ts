@@ -124,7 +124,31 @@ describe("runAlertCycle", () => {
 
     await runAlertCycle();
 
-    expect(findAlertMatches).toHaveBeenCalledWith("therm", 250);
+    expect(findAlertMatches).toHaveBeenCalledWith("therm", 250, "u1");
     expect(sendAlertEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists full matches before partly related ones, and labels the latter", async () => {
+    subscriptions = [{ userId: "u1", keywords: ["long range thermal"], user: { id: "u1", email: "u1@example.com" } }];
+    findAlertMatches.mockResolvedValue({
+      rows: [{ ...tender("gem", "p", "PARTLY"), matchType: "some-words" }, { ...tender("gem", "f", "FULLY"), matchType: "keyword" }],
+      total: 2,
+    });
+
+    await runAlertCycle();
+
+    const text: string = sendAlertEmail.mock.calls[0][3];
+    expect(text.indexOf("FULLY")).toBeLessThan(text.indexOf("PARTLY"));
+    expect(text.match(/Partly related/g)).toHaveLength(1);
+  });
+
+  it("sends each tender once across overlapping cycles, including ones saved in between", async () => {
+    subscriptions = [{ userId: "u1", keywords: ["thermal"], user: { id: "u1", email: "u1@example.com" } }];
+    findAlertMatches.mockResolvedValueOnce({ rows: [tender("gem", "t1")], total: 1 });
+    findAlertMatches.mockResolvedValue({ rows: [tender("gem", "t1"), tender("gem", "t2")], total: 2 });
+
+    await Promise.all([runAlertCycle(), runAlertCycle()]);
+
+    expect(sentLogs.map((s) => s.tenderId)).toEqual(["t1", "t2"]);
   });
 });

@@ -35,6 +35,7 @@ function buildEmail(rows: SearchResultRow[]): { subject: string; html: string; t
     url: r.tenderURL,
     summary: r.aiSummary,
     facts: [
+      ["Match", r.matchType === "some-words" ? "Partly related (some of your keyword's words)" : null],
       ["Deadline", describeDeadline(r.closingDate)],
       ["Tender ID", r.tenderId],
       ["Portal", r.portalName],
@@ -64,7 +65,10 @@ function buildEmail(rows: SearchResultRow[]): { subject: string; html: string; t
 const byDeadline = (a: SearchResultRow, b: SearchResultRow) =>
   (a.closingDate ? new Date(a.closingDate).getTime() : Infinity) - (b.closingDate ? new Date(b.closingDate).getTime() : Infinity) || 0;
 
-let cycleInProgress: Promise<{ usersNotified: number; tendersSent: number }> | null = null;
+const byMatchThenDeadline = (a: SearchResultRow, b: SearchResultRow) =>
+  Number(a.matchType === "some-words") - Number(b.matchType === "some-words") || byDeadline(a, b);
+
+let lastCycle: Promise<unknown> = Promise.resolve();
 
 /**
  * Finds new tenders matching each active subscription's keywords and emails
@@ -76,11 +80,12 @@ let cycleInProgress: Promise<{ usersNotified: number; tendersSent: number }> | n
  */
 export function runAlertCycle(): Promise<{ usersNotified: number; tendersSent: number }> {
   // Hourly, daily and manual scrapes can finish together. Overlapping cycles
-  // would both read the log before either wrote it, and email twice.
-  cycleInProgress ??= sendPendingAlerts().finally(() => {
-    cycleInProgress = null;
-  });
-  return cycleInProgress;
+  // would both read the log before either wrote it, and email twice. They run
+  // one after another rather than sharing a result, because the cycle already
+  // under way may have searched before the later scrape's tenders were saved.
+  const run = lastCycle.then(sendPendingAlerts);
+  lastCycle = run.catch(() => undefined);
+  return run;
 }
 
 async function sendPendingAlerts(): Promise<{ usersNotified: number; tendersSent: number }> {
@@ -96,8 +101,12 @@ async function sendPendingAlerts(): Promise<{ usersNotified: number; tendersSent
     try {
       const matched = new Map<string, SearchResultRow>();
       for (const keyword of sub.keywords) {
-        const { rows } = await findAlertMatches(keyword, maxMatchesPerKeyword());
-        for (const row of rows) matched.set(`${row.portal}:${row.tenderId}`, row);
+        const { rows } = await findAlertMatches(keyword, maxMatchesPerKeyword(), sub.userId);
+        for (const row of rows) {
+          const key = `${row.portal}:${row.tenderId}`;
+          // One keyword may match fully where another only partly does.
+          if (!matched.has(key) || row.matchType !== "some-words") matched.set(key, row);
+        }
       }
       if (matched.size === 0) continue;
 
@@ -106,7 +115,7 @@ async function sendPendingAlerts(): Promise<{ usersNotified: number; tendersSent
         select: { portal: true, tenderId: true },
       });
       const sentKeys = new Set(alreadySent.map((s) => `${s.portal}:${s.tenderId}`));
-      const toSend = [...matched.entries()].filter(([key]) => !sentKeys.has(key)).map(([, row]) => row).sort(byDeadline);
+      const toSend = [...matched.entries()].filter(([key]) => !sentKeys.has(key)).map(([, row]) => row).sort(byMatchThenDeadline);
       if (toSend.length === 0) continue;
 
       const { subject, html, text } = buildEmail(toSend);

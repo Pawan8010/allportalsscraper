@@ -369,24 +369,56 @@ export async function searchTenders(input: SearchParams): Promise<SearchResult> 
   return result(fuzzy, "fuzzy");
 }
 
+const ALERT_FILLER_WORDS = new Set(["and", "for", "the", "with", "from", "supply", "purchase", "procurement", "work", "works"]);
+
 /**
  * Alert matching is stricter than search, since a wrong hit is an unwanted
  * email: every word of the keyword (or of a known synonym) must begin a word
  * in the tender. Saved fragments such as "therm" still match "thermal".
+ *
+ * Keywords of three or more words also return partly related tenders, those
+ * with at least half the words (the same rule search uses), as 'some-words'.
+ * Shorter keywords do not: "camera" alone is not a match for "thermal camera".
+ *
+ * With `notSentToUserId`, tenders already emailed to that user are left out
+ * before the limit applies. Filtering afterwards would let a full page of
+ * already-sent matches hide every newer one.
  */
-export async function findAlertMatches(keyword: string, limit = 50): Promise<{ rows: SearchResultRow[]; total: number }> {
-  const queries = expandAliases(normalizeQuery(keyword))
+export async function findAlertMatches(
+  keyword: string,
+  limit = 50,
+  notSentToUserId?: string
+): Promise<{ rows: SearchResultRow[]; total: number }> {
+  const normalized = normalizeQuery(keyword);
+  const queries = expandAliases(normalized)
     .map((phrase) => prefixQuery(phrase) ?? (phrase ? Prisma.sql`plainto_tsquery('english', ${phrase})` : null))
     .filter((query): query is Prisma.Sql => query !== null);
   if (queries.length === 0) return { rows: [], total: 0 };
   const match = Prisma.sql`(${Prisma.join(queries, " || ")})`;
+  const wordQueries = [...new Set(normalized.split(/[^\p{L}\p{N}]+/u))]
+    .filter((word) => word.length >= 3 && !ALERT_FILLER_WORDS.has(word))
+    .map((word) => Prisma.sql`to_tsquery('english', ${`${word}:*`})`);
+  const anyWord = wordQueries.length >= 3 ? Prisma.sql`(${Prisma.join(wordQueries, " || ")})` : null;
+  const hits = anyWord
+    ? Prisma.sql`(${Prisma.join(wordQueries.map((word) => Prisma.sql`(t.search_vector @@ ${word})::int`), " + ")})`
+    : Prisma.sql`0`;
+  const need = Math.max(2, Math.ceil(wordQueries.length / 2));
+  const related = anyWord
+    ? Prisma.sql`(t.search_vector @@ ${match} OR (t.search_vector @@ ${anyWord} AND ${hits} >= ${need}))`
+    : Prisma.sql`t.search_vector @@ ${match}`;
+  const notSent = notSentToUserId
+    ? Prisma.sql`AND NOT EXISTS (
+        SELECT 1 FROM "AlertSentLog" sent
+        WHERE sent."userId" = ${notSentToUserId} AND sent.portal = t.portal AND sent."tenderId" = t."tenderId")`
+    : Prisma.empty;
+  // Full matches always rank above partly related ones, so the limit drops the latter first.
   const rows = await prisma.$queryRaw<CountedRow[]>(Prisma.sql`
     SELECT ${COLUMNS},
-      CASE WHEN to_tsvector('english', t.title) @@ ${match} THEN 10 ELSE 0 END + ts_rank_cd(t.search_vector, ${match}, 1) AS rank,
-      'keyword' AS "matchType", NULL::float8 AS similarity,
+      CASE WHEN t.search_vector @@ ${match} THEN 100 ELSE ${hits} END + CASE WHEN to_tsvector('english', t.title) @@ ${match} THEN 10 ELSE 0 END + ts_rank_cd(t.search_vector, ${match}, 1) AS rank,
+      CASE WHEN t.search_vector @@ ${match} THEN 'keyword' ELSE 'some-words' END AS "matchType", NULL::float8 AS similarity,
       COUNT(*) OVER() AS total_count
     FROM "Tender" t
-    WHERE (t."closingDate" IS NULL OR t."closingDate" >= NOW()) AND t.search_vector @@ ${match}
+    WHERE (t."closingDate" IS NULL OR t."closingDate" >= NOW()) AND ${related} ${notSent}
     ORDER BY rank DESC, t."publishedDate" DESC NULLS LAST, t.id
     LIMIT ${Math.min(1_000, Math.max(1, limit))}`);
   return unwrap(rows);

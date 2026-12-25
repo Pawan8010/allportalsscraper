@@ -45,6 +45,11 @@ function decrypt(payload: string): string {
   return Buffer.concat([decipher.update(Buffer.from(encryptedText, "base64url")), decipher.final()]).toString("utf8");
 }
 
+// Google shows app passwords as "abcd efgh ijkl mnop"; the spaces are not part of it.
+function cleanPassword(host: string, password: string): string {
+  return /(^|\.)(gmail|google|googlemail)\.com$/i.test(host) ? password.replace(/\s+/g, "") : password;
+}
+
 export async function getPublicSmtpSettings() {
   const settings = await prisma.smtpSettings.findUnique({ where: { id: SETTINGS_ID } });
   if (!settings) {
@@ -101,7 +106,7 @@ export async function getEffectiveSmtpConfig(): Promise<SmtpConfig> {
       port: settings.port,
       secure: settings.secure,
       username: settings.username,
-      password: decrypt(settings.encryptedPassword),
+      password: cleanPassword(settings.host, decrypt(settings.encryptedPassword)),
       fromEmail: settings.fromEmail,
       source: "database",
     };
@@ -112,7 +117,7 @@ export async function getEffectiveSmtpConfig(): Promise<SmtpConfig> {
     port: env.smtpPort,
     secure: env.smtpPort === 465,
     username: env.smtpUser,
-    password: env.smtpAppPassword,
+    password: cleanPassword(env.smtpHost, env.smtpAppPassword),
     fromEmail: env.alertFromEmail,
     source: "environment",
   };

@@ -103,7 +103,7 @@ export const env = {
   smtpPort: num("SMTP_PORT", 465),
   smtpUser: process.env.SMTP_USER ?? "",
   smtpAppPassword: process.env.SMTP_APP_PASSWORD ?? "",
-  alertFromEmail: process.env.ALERT_FROM_EMAIL ?? process.env.SMTP_USER ?? "",
+  alertFromEmail: process.env.ALERT_FROM_EMAIL || process.env.SMTP_USER || "",
   mailSettingsKey: process.env.MAIL_SETTINGS_KEY ?? "",
 
   // --- Local backups ---

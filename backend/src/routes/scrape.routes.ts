@@ -12,12 +12,19 @@ import {
   cancelAssistedSession,
   AssistedSessionError,
 } from "../services/assistedSessionService";
+import { runAlertCycle } from "../services/alertService";
+import { logger } from "../utils/logger";
 import { getPortalEntry } from "../portals/portalRegistry";
 import { prisma } from "../services/prisma";
 import { ApiError } from "../middleware/errorHandler";
 import { scrapeTriggerLimiter } from "../middleware/rateLimit";
 
 export const scrapeRouter = Router();
+
+// Not awaited: the scrape result should not wait on the mail server.
+function alertInBackground(): void {
+  runAlertCycle().catch((err) => logger.error({ err: String(err) }, "alert cycle after manual scrape failed"));
+}
 
 const modeSchema = z.object({
   mode: z.enum(["full", "incremental"]).default("full"),
@@ -33,6 +40,7 @@ scrapeRouter.post("/scrape/portal/:portalKey", scrapeTriggerLimiter, async (req,
     if (!entry) throw new ApiError(404, "Unknown portal key");
     const { mode, maxPages } = modeSchema.parse(req.body ?? {});
     const result = await scrapePortal(entry.key, mode, maxPages);
+    alertInBackground();
     res.status(202).json(result);
   } catch (err) {
     next(err);
@@ -111,6 +119,7 @@ scrapeRouter.get("/scrape/assisted/:sessionId/status", async (req, res, next) =>
 scrapeRouter.post("/scrape/assisted/:sessionId/import", async (req, res, next) => {
   try {
     const result = await importAssistedSession(req.params.sessionId);
+    alertInBackground();
     res.status(202).json(result);
   } catch (err) {
     handleAssistedError(err, next);

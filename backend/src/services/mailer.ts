@@ -19,6 +19,11 @@ function getTransporter(config: Awaited<ReturnType<typeof getEffectiveSmtpConfig
   return transporter;
 }
 
+// Recipients of a shared digest should not see each other's addresses.
+function addressing(to: string, fromEmail: string) {
+  return to.includes(",") ? { to: fromEmail, bcc: to } : { to };
+}
+
 export async function sendAlertEmail(to: string, subject: string, html: string, text: string): Promise<boolean> {
   const config = await getEffectiveSmtpConfig();
   if (!config.enabled) {
@@ -30,7 +35,13 @@ export async function sendAlertEmail(to: string, subject: string, html: string, 
     return false;
   }
   try {
-    await getTransporter(config).sendMail({ from: config.fromEmail, to, subject, html, text });
+    await getTransporter(config).sendMail({
+      from: config.fromEmail,
+      ...addressing(to, config.fromEmail),
+      subject,
+      html,
+      text,
+    });
     return true;
   } catch (err) {
     logger.error({ err: String(err), to }, "failed to send alert email");

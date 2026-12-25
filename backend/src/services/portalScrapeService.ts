@@ -265,9 +265,15 @@ export async function scrapePortal(portalKey: string, mode: Mode, maxPages?: num
   }
 
   runningPortals.add(portalKey);
-  const run = await prisma.scrapeRun.create({
-    data: { portal: portalKey, mode, status: "running" },
-  });
+  let run: { id: string };
+  try {
+    run = await prisma.scrapeRun.create({ data: { portal: portalKey, mode, status: "running" } });
+  } catch (err) {
+    // Without this the portal would stay locked until the next restart.
+    runningPortals.delete(portalKey);
+    logger.error({ err: String(err), portal: portalKey }, "scrape run could not be recorded");
+    return { runId: "", portal: portalKey, status: "failed", reason: String(err) };
+  }
   liveProgress.set(run.id, { pagesScanned: 0, tendersFound: 0 });
 
   try {
