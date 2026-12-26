@@ -1,10 +1,32 @@
 import dotenv from "dotenv";
+import path from "node:path";
 
 const inheritedDatabaseUrl = process.env.DATABASE_URL?.trim();
 const inheritedDatabaseUrlIsValid =
   inheritedDatabaseUrl === undefined || /^postgres(?:ql)?:\/\//i.test(inheritedDatabaseUrl);
 
 dotenv.config({ override: !inheritedDatabaseUrlIsValid });
+
+// Docker injects DATABASE_URL directly, while the repository-level .env is
+// used by Docker Compose and the native Windows launcher.  Native startup
+// runs with backend/ as its working directory, so fall back to the root file
+// when backend/.env did not provide a connection string.
+if (!process.env.DATABASE_URL?.trim()) {
+  dotenv.config({ path: path.resolve(__dirname, "../../../.env"), override: false });
+}
+
+function databaseUrl(): string {
+  const configured = process.env.DATABASE_URL?.trim();
+  if (configured) return configured;
+
+  const user = process.env.POSTGRES_USER?.trim();
+  const password = process.env.POSTGRES_PASSWORD ?? "";
+  const database = process.env.POSTGRES_DB?.trim();
+  if (!user || !database) return "";
+
+  const port = process.env.DB_PORT?.trim() || "5432";
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${port}/${encodeURIComponent(database)}?schema=public`;
+}
 
 function bool(name: string, fallback: boolean): boolean {
   const v = process.env[name];
@@ -22,7 +44,7 @@ function num(name: string, fallback: number): number {
 export const env = {
   port: num("PORT", 4000),
   nodeEnv: process.env.NODE_ENV ?? "development",
-  databaseUrl: process.env.DATABASE_URL ?? "",
+  databaseUrl: databaseUrl(),
   corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS ?? "http://localhost:3000")
     .split(",")
     .map((s) => s.trim())
