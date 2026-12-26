@@ -32,3 +32,9 @@ backend/backups/
 
 # Downloaded tender documents -- runtime data, not source.
 backend/data/
+
+# Local runtime services and generated databases.
+runtime-logs/
+tools/local-runtime/logs/
+tools/local-runtime/pgdata/
+tools/local-runtime/pgsql/
